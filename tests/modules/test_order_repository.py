@@ -125,6 +125,21 @@ async def test_lock_cart_without_cart_or_lines(db_session: AsyncSession) -> None
     assert await repo.lock_cart(user_id) == (None, [])
 
 
+async def test_lock_cart_reports_inactive_product(db_session: AsyncSession) -> None:
+    repo = OrderRepository(db_session)
+    user_id = await _user(db_session)
+    cart = Cart(user_id=user_id)
+    db_session.add(cart)
+    await db_session.flush()
+    variant = await _variant(db_session, active=False)
+    db_session.add(CartItem(cart_id=cart.id, variant_id=variant.id, quantity=1))
+    await db_session.flush()
+
+    _, lines = await repo.lock_cart(user_id)
+
+    assert [(line.variant_id, line.is_active) for line in lines] == [(variant.id, False)]
+
+
 async def test_place_stores_total_items_and_status(db_session: AsyncSession) -> None:
     repo = OrderRepository(db_session)
     user_id = await _user(db_session)
@@ -215,7 +230,7 @@ async def test_list_own_is_newest_first_with_keyset(db_session: AsyncSession) ->
     rest = await repo.list_own(user_id, page.items[-1].id, 2)
     assert [o.id for o in rest.items] == newest_first[2:]
     assert rest.has_next is False
-    assert other.id not in newest_first
+    assert other.id not in {o.id for o in (*page.items, *rest.items)}
 
 
 async def test_ordered_variant_cannot_be_deleted(db_session: AsyncSession) -> None:

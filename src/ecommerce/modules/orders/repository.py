@@ -58,11 +58,17 @@ class OrderRepository(SQLAlchemyRepository[Order]):
     model = Order
 
     async def lock_cart(self, user_id: UUID) -> tuple[UUID | None, list[CartLine]]:
-        # Locks only the cart rows, never variants or products. Sorted by variant id so
+        # The carts row goes first, the same order as POST /cart/items (ensure, then the
+        # line), so a checkout and an add cannot deadlock on each other.
+        cart_id = await self.session.scalar(
+            select(carts.c.id).where(carts.c.user_id == user_id).with_for_update()
+        )
+        if cart_id is None:
+            return None, []
+        # Locks only cart_items, never variants or products. Sorted by variant id so
         # the reservations that follow take their row locks in one global order.
         stmt = (
             select(
-                carts.c.id,
                 cart_items.c.variant_id,
                 cart_items.c.quantity,
                 variants.c.sku,
@@ -70,18 +76,15 @@ class OrderRepository(SQLAlchemyRepository[Order]):
                 variants.c.price,
                 products.c.is_active,
             )
-            .select_from(carts)
-            .join(cart_items, cart_items.c.cart_id == carts.c.id)
+            .select_from(cart_items)
             .join(variants, variants.c.id == cart_items.c.variant_id)
             .join(products, products.c.id == variants.c.product_id)
-            .where(carts.c.user_id == user_id)
+            .where(cart_items.c.cart_id == cart_id)
             .order_by(cart_items.c.variant_id)
-            .with_for_update(of=(cart_items, carts))
+            .with_for_update(of=cart_items)
         )
-        rows = (await self.session.execute(stmt)).all()
-        if not rows:
-            return None, []
-        return rows[0].id, [CartLine(*row[1:]) for row in rows]
+        lines = [CartLine(*row) for row in await self.session.execute(stmt)]
+        return (cart_id, lines) if lines else (None, [])
 
     async def reserve(self, variant_id: UUID, quantity: int) -> bool:
         stmt = (
