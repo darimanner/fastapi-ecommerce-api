@@ -41,6 +41,11 @@ class CatalogSettings(BaseModel):
     max_category_depth: int = Field(5, ge=1)
 
 
+class OrderSettings(BaseModel):
+    currency: str = Field("USD", min_length=3, max_length=3)
+    reservation_ttl: timedelta = timedelta(minutes=15)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_nested_delimiter="__", extra="ignore"
@@ -49,6 +54,7 @@ class Settings(BaseSettings):
     app: AppSettings = AppSettings()
     logger: LoggerSettings = LoggerSettings()
     catalog: CatalogSettings = CatalogSettings()
+    orders: OrderSettings = OrderSettings()
     # Validating an empty default reports DATABASE__URL instead of DATABASE.
     database: DatabaseSettings = Field(default_factory=dict, validate_default=True)
     redis: RedisSettings = Field(default_factory=dict, validate_default=True)
