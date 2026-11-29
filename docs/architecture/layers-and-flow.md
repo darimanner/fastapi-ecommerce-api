@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Implemented: the generic repository, the Unit of Work, `CRUDService`, and the `brands` and `categories` modules. Planned: domain events published from services.
+> Implemented: the generic repository, the Unit of Work, `CRUDService`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (orders: checkout and the customer read routes; the status changes are planned). Planned: domain events published from services.
 
 ## Request flow
 
@@ -137,10 +137,14 @@ class AppUnitOfWork(SQLAlchemyUnitOfWork):
 ```
 
 ```python
+# Simplified from OrderService.checkout in modules/orders/service.py.
 async with uow:
-    order = await uow.orders.add(Order(...))
-    await uow.variants.reserve(items)
-    await uow.commit()  # both writes, or neither
+    cart_id, lines = await uow.orders.lock_cart(user_id)
+    for line in lines:
+        await uow.orders.reserve(line.variant_id, line.quantity)
+    order = await uow.orders.place(user_id, lines, currency, expires_at)
+    await uow.orders.empty_cart(cart_id)
+    await uow.commit()  # stock, order and cart together, or nothing
 ```
 
 ## Prohibitions
