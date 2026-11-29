@@ -108,7 +108,8 @@ async def test_price_change_does_not_touch_the_order(
     await fill(client, shoe["id"])
     order = await checkout(client)
     act_as(client, ADMIN, "admin")
-    await client.patch(f"{VARIANTS}/{shoe['id']}", json={"price": 9999})
+    patched = await client.patch(f"{VARIANTS}/{shoe['id']}", json={"price": 9999})
+    assert patched.status_code == 200, patched.text
     act_as(client, customer, "customer")
 
     fetched = (await client.get(f"{ORDERS}/{order['id']}")).json()
@@ -176,7 +177,8 @@ async def test_short_line_is_409_and_rolls_everything_back(
     await fill(client, shoe["id"])
     await fill(client, boot["id"])
     act_as(client, ADMIN, "admin")
-    await client.patch(f"{VARIANTS}/{boot['id']}", json={"stock": 0})
+    patched = await client.patch(f"{VARIANTS}/{boot['id']}", json={"stock": 0})
+    assert patched.status_code == 200, patched.text
     act_as(client, customer, "customer")
 
     response = await client.post(ORDERS)
@@ -196,7 +198,8 @@ async def test_every_short_line_is_listed(
     await fill(client, boot["id"])
     act_as(client, ADMIN, "admin")
     for item in (shoe, boot):
-        await client.patch(f"{VARIANTS}/{item['id']}", json={"stock": 0})
+        patched = await client.patch(f"{VARIANTS}/{item['id']}", json={"stock": 0})
+        assert patched.status_code == 200, patched.text
     act_as(client, customer, "customer")
 
     response = await client.post(ORDERS)
@@ -214,9 +217,10 @@ async def test_inactive_product_is_409_and_untouched(
 ) -> None:
     await fill(client, shoe["id"])
     act_as(client, ADMIN, "admin")
-    await client.patch(
+    patched = await client.patch(
         f"/api/v1/admin/products/{product['id']}", json={"is_active": False}
     )
+    assert patched.status_code == 200, patched.text
     act_as(client, customer, "customer")
 
     response = await client.post(ORDERS)
@@ -265,7 +269,8 @@ async def test_ordered_variant_and_product_cannot_be_deleted(
 
     assert variant_response.status_code == 409, variant_response.text
     assert variant_response.headers["content-type"].startswith("application/problem+json")
-    assert product_response.status_code == 409
+    assert product_response.status_code == 409, product_response.text
+    assert product_response.headers["content-type"].startswith("application/problem+json")
     assert await stock(db_session, shoe["id"]) == 4
     act_as(client, customer, "customer")
     assert (await client.get(f"{ORDERS}/{order['id']}")).status_code == 200
