@@ -1,11 +1,20 @@
+from datetime import timedelta
 from typing import Any
+from uuid import UUID
 
 from httpx import AsyncClient
+
+from ecommerce.core.security.tokens import issue_token
 
 PRODUCTS = "/api/v1/products"
 ADMIN_PRODUCTS = "/api/v1/admin/products"
 
 type Json = dict[str, Any]
+
+
+def act_as(client: AsyncClient, user_id: UUID, role: str) -> None:
+    token = issue_token(user_id, "access", timedelta(minutes=5), role=role)
+    client.headers["Authorization"] = f"Bearer {token.value}"
 
 
 async def post(client: AsyncClient, url: str, body: Any) -> Any:

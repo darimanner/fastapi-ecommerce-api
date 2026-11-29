@@ -1,6 +1,5 @@
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid7
 
@@ -9,7 +8,6 @@ import pytest
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from ecommerce.core.security.tokens import issue_token
 from ecommerce.modules.auth.models import User
 from ecommerce.modules.cart.models import Cart
 from ecommerce.modules.cart.schemas import CartItemAdd
@@ -17,16 +15,11 @@ from ecommerce.modules.cart.service import CartService
 from ecommerce.modules.categories.models import Category
 from ecommerce.modules.products.models import Product, ProductVariant
 from ecommerce.uow import AppUnitOfWork
-from tests.modules.catalog import ADMIN_PRODUCTS, Json, post, variant
+from tests.modules.catalog import Json, act_as
 
 CART = "/api/v1/cart"
 ITEMS = f"{CART}/items"
 VARIANTS = "/api/v1/admin/variants"
-
-
-def act_as(client: AsyncClient, user_id: UUID, role: str) -> None:
-    token = issue_token(user_id, "access", timedelta(minutes=5), role=role)
-    client.headers["Authorization"] = f"Bearer {token.value}"
 
 
 async def add(client: AsyncClient, variant_id: str, quantity: int = 1) -> Any:
@@ -35,24 +28,6 @@ async def add(client: AsyncClient, variant_id: str, quantity: int = 1) -> Any:
     )
     assert response.status_code == 200, response.text
     return response.json()
-
-
-@pytest.fixture
-async def product(client: AsyncClient, brand: Json, category: Json) -> Json:
-    body = {"name": "Trail Runner", "category_id": category["id"]}
-    created: Json = await post(client, ADMIN_PRODUCTS, body)
-    return created
-
-
-@pytest.fixture
-async def shoe(client: AsyncClient, product: Json) -> Json:
-    # Stock 5, price 1000.
-    created = await post(
-        client,
-        f"{ADMIN_PRODUCTS}/{product['id']}/variants",
-        [variant("TR-42", size="42")],
-    )
-    return {**created[0], "product": product}
 
 
 async def test_empty_cart(client: AsyncClient, customer: UUID) -> None:

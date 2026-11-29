@@ -29,7 +29,8 @@ def _unique(cause: Any) -> AppError:
 
 
 def _foreign_key(cause: Any) -> AppError:
-    if "is still referenced" in (cause.detail or ""):
+    # "is still referenced" for NO ACTION, "is referenced" for RESTRICT.
+    if "referenced from table" in (cause.detail or ""):
         return ConflictError(f"Resource is still referenced by {cause.table_name}")
     field = _key_field(cause)
     return ValidationFailedError(
@@ -61,6 +62,7 @@ def _errors(field: str, message: str) -> list[dict[str, str]]:
 
 
 MAPPERS: dict[str, Callable[[Any], AppError]] = {
+    "23001": _foreign_key,  # ON DELETE RESTRICT, reported apart from NO ACTION (23503)
     "23505": _unique,
     "23503": _foreign_key,
     "23514": _check,
