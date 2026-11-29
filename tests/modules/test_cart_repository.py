@@ -48,6 +48,15 @@ async def _variant(
     return variant
 
 
+async def test_lock_returns_the_cart_id_or_none(db_session: AsyncSession) -> None:
+    repo = CartRepository(db_session)
+    user_id = await _user(db_session)
+
+    assert await repo.lock(user_id) is None
+    cart_id = await repo.ensure(user_id)
+    assert await repo.lock(user_id) == cart_id
+
+
 async def test_ensure_is_idempotent(db_session: AsyncSession) -> None:
     repo = CartRepository(db_session)
     user_id = await _user(db_session)

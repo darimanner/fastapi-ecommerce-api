@@ -45,6 +45,10 @@ class CartRepository(SQLAlchemyRepository[Cart]):
     async def find(self, user_id: UUID) -> UUID | None:
         return await self.session.scalar(select(Cart.id).where(Cart.user_id == user_id))
 
+    async def lock(self, user_id: UUID) -> UUID | None:
+        stmt = select(Cart.id).where(Cart.user_id == user_id).with_for_update()
+        return await self.session.scalar(stmt)
+
     async def ensure(self, user_id: UUID) -> UUID:
         # The no-op update makes RETURNING yield the existing row on conflict.
         new = insert(Cart).values(id=uuid7(), user_id=user_id)
