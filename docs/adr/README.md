@@ -32,6 +32,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0004 - Category tree as an adjacency list with a locked guard](0004-category-tree-adjacency-list.md)
 - [0005 - Variant options as JSONB](0005-variant-options-jsonb.md)
 - [0006 - Stateless access tokens with rotating refresh tokens](0006-stateless-access-rotating-refresh.md)
+- [0007 - Stock reservation with a conditional UPDATE under a cart lock](0007-stock-reservation-conditional-update.md)
 
 ## Candidates
 

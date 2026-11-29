@@ -117,7 +117,7 @@ Services do not pre-check uniqueness or references with extra queries: the datab
 | sqlstate | Error | Response |
 |----------|-------|----------|
 | `23505` unique | `ConflictError("<field> already exists")` | 409, `errors: [{"field", "message": "already exists"}]` |
-| `23503` foreign key on delete ("is still referenced") | `ConflictError("Resource is still referenced by <table>")` | 409 |
+| `23503` foreign key on delete ("is still referenced"), and `23001` restrict (`ON DELETE RESTRICT`, "is referenced") | `ConflictError("Resource is still referenced by <table>")` | 409 |
 | `23503` foreign key on insert or update | `ValidationFailedError("Referenced <field> does not exist")` | 422, `errors: [{"field", "message": "does not exist"}]` |
 | `23514` check | `ValidationFailedError("Constraint <name> failed")`, name without the `ck_<table>_` prefix | 422 |
 | `23502` not null | `ValidationFailedError("<column> is required")` | 422 |
