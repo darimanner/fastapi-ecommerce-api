@@ -2,7 +2,7 @@ from collections.abc import Callable
 import re
 from typing import Any
 
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from ecommerce.core.exceptions.base import (
     AppError,
@@ -11,6 +11,8 @@ from ecommerce.core.exceptions.base import (
 )
 
 KEY_COLUMNS = re.compile(r"Key \((.+?)\)=")
+# deadlock_detected, serialization_failure: Postgres aborted this side, a retry can pass.
+TRANSIENT_SQLSTATES = {"40P01", "40001"}
 
 
 def map_integrity_error(exc: IntegrityError) -> AppError:
@@ -19,6 +21,14 @@ def map_integrity_error(exc: IntegrityError) -> AppError:
     cause: Any = getattr(exc.orig, "__cause__", None)
     mapper = MAPPERS.get(getattr(cause, "sqlstate", None) or "")
     return mapper(cause) if mapper else AppError()
+
+
+def map_transient_error(exc: DBAPIError) -> AppError | None:
+    """Turn a deadlock or serialization failure into a retryable 409, else None."""
+    cause: Any = getattr(exc.orig, "__cause__", None)
+    if getattr(cause, "sqlstate", None) in TRANSIENT_SQLSTATES:
+        return ConflictError("Concurrent update, please retry")
+    return None
 
 
 def _unique(cause: Any) -> AppError:

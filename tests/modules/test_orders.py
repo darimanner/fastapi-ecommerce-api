@@ -7,19 +7,23 @@ from uuid import UUID, uuid7
 from httpx import AsyncClient
 import pytest
 from sqlalchemy import delete, func, select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from ecommerce.config.settings import settings
 from ecommerce.core.exceptions.base import ConflictError
+from ecommerce.core.exceptions.db import map_transient_error
 from ecommerce.modules.auth.models import User
 from ecommerce.modules.cart.models import Cart, CartItem
 from ecommerce.modules.cart.schemas import CartItemAdd
 from ecommerce.modules.cart.service import CartService
 from ecommerce.modules.categories.models import Category
 from ecommerce.modules.orders.models import Order, OrderItem
+from ecommerce.modules.orders.repository import OrderRepository
 from ecommerce.modules.orders.service import OrderService
 from ecommerce.modules.products.models import Product, ProductVariant
 from ecommerce.uow import AppUnitOfWork
+from tests.locks import wait_until_blocked
 from tests.modules.catalog import ADMIN_PRODUCTS, Json, act_as, post, variant
 
 ORDERS = "/api/v1/orders"
@@ -450,3 +454,63 @@ async def test_checkout_racing_an_add_does_not_deadlock(shop: Shop) -> None:
         # Every unit is either ordered or still in the cart, never lost or doubled.
         assert ordered + in_cart == (2 if added else 1)
         assert await shop.stock(variant_id) == 10 - ordered
+
+
+async def checkout_against_variant_delete(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch, variant_id: UUID, user: UUID
+) -> Sequence[Any]:
+    """Checkout result, then the delete's, with the delete blocked on the cart lines."""
+    original = OrderRepository.reserve
+    cart_locked, delete_blocked = asyncio.Event(), asyncio.Event()
+
+    async def reserve_once_delete_waits(
+        self: OrderRepository, vid: UUID, quantity: int
+    ) -> bool:
+        # The checkout holds the cart lines here; the delete then locks the variant and
+        # waits on the cascade, so this reserve closes the cycle.
+        cart_locked.set()
+        await delete_blocked.wait()
+        return await original(self, vid, quantity)
+
+    async def delete_variant() -> None:
+        await cart_locked.wait()
+        async with shop.factory.begin() as session:
+            await session.execute(
+                delete(ProductVariant).where(ProductVariant.id == variant_id)
+            )
+
+    monkeypatch.setattr(OrderRepository, "reserve", reserve_once_delete_waits)
+    async with asyncio.timeout(30):
+        checkout = asyncio.create_task(shop.service().checkout(user))
+        deleter = asyncio.create_task(delete_variant())
+        await cart_locked.wait()
+        async with shop.factory() as probe:
+            await wait_until_blocked(probe)
+        delete_blocked.set()
+        return await asyncio.gather(checkout, deleter, return_exceptions=True)
+
+
+async def test_variant_delete_racing_a_checkout_is_a_retryable_409(
+    shop: Shop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    variant_id = await shop.add_variant(stock=5)
+    user = await shop.add_user(variant_id, 1)
+
+    results = await checkout_against_variant_delete(shop, monkeypatch, variant_id, user)
+
+    errors = [r for r in results if isinstance(r, BaseException)]
+    assert len(errors) == 1
+    assert isinstance(errors[0], DBAPIError)
+    mapped = map_transient_error(errors[0])
+    assert mapped is not None
+    assert mapped.status_code == 409
+    ordered = await shop.quantity(OrderItem, user)
+    assert await shop.quantity(CartItem, user) == 0
+    if isinstance(results[0], BaseException):
+        # The checkout was the victim: the delete went through and nothing was ordered.
+        assert await shop.stock(variant_id) is None
+        assert ordered == 0
+    else:
+        # The delete was the victim: the order stands and the stock was taken once.
+        assert await shop.stock(variant_id) == 4
+        assert ordered == 1
