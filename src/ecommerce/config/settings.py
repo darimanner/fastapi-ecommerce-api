@@ -42,8 +42,8 @@ class CatalogSettings(BaseModel):
 
 
 class OrderSettings(BaseModel):
-    currency: str = Field("USD", min_length=3, max_length=3)
-    reservation_ttl: timedelta = timedelta(minutes=15)
+    currency: str = Field("USD", pattern="^[A-Z]{3}$")
+    reservation_ttl: timedelta = Field(timedelta(minutes=15), gt=timedelta(0))
 
 
 class Settings(BaseSettings):
