@@ -6,8 +6,13 @@ from fastapi import APIRouter, Depends, Query, status
 from ecommerce.core.pagination.cursor import CursorPage, CursorParams
 from ecommerce.modules.auth.deps import CurrentUser, requires
 from ecommerce.modules.auth.permissions import Permission
-from ecommerce.modules.orders.models import Order
-from ecommerce.modules.orders.schemas import OrderDetail, OrderRead, order_list
+from ecommerce.modules.orders.models import Order, OrderStatus
+from ecommerce.modules.orders.schemas import (
+    OrderDetail,
+    OrderRead,
+    OrderStatusUpdate,
+    order_list,
+)
 from ecommerce.modules.orders.service import OrderService
 from ecommerce.uow import UoW
 
@@ -22,6 +27,11 @@ router = APIRouter(
     prefix="/orders",
     tags=["orders"],
     dependencies=[Depends(requires(Permission.ORDERS_OWN))],
+)
+admin_router = APIRouter(
+    prefix="/admin",
+    tags=["orders"],
+    dependencies=[Depends(requires(Permission.ORDERS_WRITE))],
 )
 
 
@@ -41,3 +51,30 @@ async def list_orders(
 @router.get("/{order_id}", response_model=OrderDetail)
 async def get_order(service: Orders, user: CurrentUser, order_id: UUID) -> Order:
     return await service.get(user.id, order_id)
+
+
+@router.post("/{order_id}/cancel", response_model=OrderDetail)
+async def cancel_order(service: Orders, user: CurrentUser, order_id: UUID) -> Order:
+    return await service.cancel(user.id, order_id)
+
+
+@admin_router.get("/orders")
+async def list_all_orders(
+    service: Orders,
+    params: Annotated[CursorParams, Query()],
+    status_filter: Annotated[OrderStatus | None, Query(alias="status")] = None,
+) -> CursorPage[OrderRead]:
+    page = await service.list_all(status_filter, params)
+    return CursorPage.from_slice(page, order_list, lambda order: [str(order.id)])
+
+
+@admin_router.get("/orders/{order_id}", response_model=OrderDetail)
+async def get_any_order(service: Orders, order_id: UUID) -> Order:
+    return await service.get_any(order_id)
+
+
+@admin_router.patch("/orders/{order_id}", response_model=OrderDetail)
+async def change_order_status(
+    service: Orders, order_id: UUID, payload: OrderStatusUpdate
+) -> Order:
+    return await service.change_status(order_id, payload.status)

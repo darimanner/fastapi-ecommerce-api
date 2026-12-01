@@ -9,6 +9,7 @@ class Permission(StrEnum):
     CART_MANAGE = "cart:manage"
     CATEGORIES_WRITE = "categories:write"
     ORDERS_OWN = "orders:own"
+    ORDERS_WRITE = "orders:write"
     PRODUCTS_WRITE = "products:write"
 
 

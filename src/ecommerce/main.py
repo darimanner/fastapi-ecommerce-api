@@ -40,6 +40,7 @@ def create_app() -> FastAPI:
         categories.router,
         categories.admin_router,
         orders.router,
+        orders.admin_router,
         products.router,
         products.admin_router,
     )

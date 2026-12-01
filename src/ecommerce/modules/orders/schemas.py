@@ -25,6 +25,7 @@ class OrderRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    user_id: UUID
     status: OrderStatus
     total: int
     currency: str
@@ -34,6 +35,10 @@ class OrderRead(BaseModel):
 
 class OrderDetail(OrderRead):
     items: list[OrderItemRead]
+
+
+class OrderStatusUpdate(BaseModel):
+    status: OrderStatus
 
 
 order_list = TypeAdapter(list[OrderRead])

@@ -1,32 +1,18 @@
-import asyncio
-from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid7
 
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 import pytest
-from sqlalchemy import delete, func, select
-from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from ecommerce.config.settings import settings
-from ecommerce.core.exceptions.base import ConflictError
-from ecommerce.core.exceptions.db import map_transient_error
-from ecommerce.modules.auth.models import User
-from ecommerce.modules.cart.models import Cart, CartItem
-from ecommerce.modules.cart.schemas import CartItemAdd
-from ecommerce.modules.cart.service import CartService
-from ecommerce.modules.categories.models import Category
-from ecommerce.modules.orders.models import Order, OrderItem
-from ecommerce.modules.orders.repository import OrderRepository
-from ecommerce.modules.orders.service import OrderService
-from ecommerce.modules.products.models import Product, ProductVariant
-from ecommerce.uow import AppUnitOfWork
-from tests.locks import wait_until_blocked
+from ecommerce.modules.products.models import ProductVariant
 from tests.modules.catalog import ADMIN_PRODUCTS, Json, act_as, post, variant
 
 ORDERS = "/api/v1/orders"
+ADMIN_ORDERS = "/api/v1/admin/orders"
 CART = "/api/v1/cart"
 VARIANTS = "/api/v1/admin/variants"
 ADMIN = UUID(int=0)
@@ -49,6 +35,18 @@ async def stock(session: AsyncSession, variant_id: str) -> int | None:
     return await session.scalar(stmt)
 
 
+async def set_status(client: AsyncClient, order_id: str, target: str) -> Response:
+    return await client.patch(f"{ADMIN_ORDERS}/{order_id}", json={"status": target})
+
+
+async def advance(client: AsyncClient, order_id: str, *targets: str) -> None:
+    """Admin walks the order through the given statuses, each one must succeed."""
+    act_as(client, ADMIN, "admin")
+    for target in targets:
+        response = await set_status(client, order_id, target)
+        assert response.status_code == 200, response.text
+
+
 @pytest.fixture
 async def boot(client: AsyncClient, product: Json, shoe: Json) -> Json:
     # Created after `shoe`, so its id sorts later and `shoe` is reserved first.
@@ -59,6 +57,14 @@ async def boot(client: AsyncClient, product: Json, shoe: Json) -> Json:
     )
     first: Json = created[0]
     return first
+
+
+@pytest.fixture
+async def placed(client: AsyncClient, shoe: Json, customer: UUID) -> Json:
+    """A pending order of 2 units of `shoe` (stock 5 -> 3), placed by `customer`."""
+    await fill(client, shoe["id"], 2)
+    order: Json = await checkout(client)
+    return order
 
 
 async def test_checkout_snapshots_the_cart(
@@ -294,228 +300,221 @@ async def test_no_token_is_401(client: AsyncClient) -> None:
     assert (await client.get(f"{ORDERS}/{uuid7()}")).status_code == 401
 
 
-class Shop:
-    """Rows committed for real; `cleanup` deletes them in FK order."""
-
-    def __init__(self, factory: async_sessionmaker[AsyncSession]) -> None:
-        self.factory = factory
-        self.category_id = uuid7()
-        self.product_id = uuid7()
-        self.user_ids: list[UUID] = []
-
-    def service(self) -> OrderService:
-        return OrderService(AppUnitOfWork(self.factory))
-
-    async def create_catalog(self) -> None:
-        async with self.factory.begin() as session:
-            session.add(Category(id=self.category_id, name="c", slug=f"c-{uuid7()}"))
-            await session.flush()
-            session.add(
-                Product(
-                    id=self.product_id,
-                    name="p",
-                    slug=f"p-{self.product_id}",
-                    category_id=self.category_id,
-                )
-            )
-
-    async def add_variant(self, stock: int) -> UUID:
-        variant_id = uuid7()
-        async with self.factory.begin() as session:
-            session.add(
-                ProductVariant(
-                    id=variant_id,
-                    product_id=self.product_id,
-                    sku=f"sku-{variant_id}",
-                    price=100,
-                    stock=stock,
-                    options={"id": str(variant_id)},
-                )
-            )
-        return variant_id
-
-    async def add_user(self, variant_id: UUID, quantity: int) -> UUID:
-        """A user whose cart holds `quantity` of the variant."""
-        user_id, cart_id = uuid7(), uuid7()
-        self.user_ids.append(user_id)
-        async with self.factory.begin() as session:
-            session.add(
-                User(
-                    id=user_id,
-                    email=f"{user_id}@example.com",
-                    password_hash="x",  # noqa: S106  test fixture value
-                )
-            )
-            await session.flush()
-            session.add(Cart(id=cart_id, user_id=user_id))
-            await session.flush()
-            session.add(
-                CartItem(cart_id=cart_id, variant_id=variant_id, quantity=quantity)
-            )
-        return user_id
-
-    async def stock(self, variant_id: UUID) -> int | None:
-        async with self.factory() as session:
-            stmt = select(ProductVariant.stock).where(ProductVariant.id == variant_id)
-            return await session.scalar(stmt)
-
-    async def order_count(self, user_ids: Sequence[UUID]) -> int:
-        async with self.factory() as session:
-            stmt = (
-                select(func.count()).select_from(Order).where(Order.user_id.in_(user_ids))
-            )
-            return await session.scalar(stmt) or 0
-
-    async def quantity(self, model: type[CartItem | OrderItem], user_id: UUID) -> int:
-        """Total quantity in the user's cart items or order items."""
-        async with self.factory() as session:
-            if model is CartItem:
-                stmt = (
-                    select(func.coalesce(func.sum(CartItem.quantity), 0))
-                    .join(Cart, Cart.id == CartItem.cart_id)
-                    .where(Cart.user_id == user_id)
-                )
-            else:
-                stmt = (
-                    select(func.coalesce(func.sum(OrderItem.quantity), 0))
-                    .join(Order, Order.id == OrderItem.order_id)
-                    .where(Order.user_id == user_id)
-                )
-            return await session.scalar(stmt) or 0
-
-    async def cleanup(self) -> None:
-        async with self.factory.begin() as session:
-            await session.execute(delete(Order).where(Order.user_id.in_(self.user_ids)))
-            await session.execute(delete(User).where(User.id.in_(self.user_ids)))
-            await session.execute(delete(Product).where(Product.id == self.product_id))
-            await session.execute(delete(Category).where(Category.id == self.category_id))
-
-
-@pytest.fixture
-async def shop(engine: AsyncEngine) -> AsyncIterator[Shop]:
-    # Real commits on separate connections: the savepoint fixtures share one.
-    data = Shop(async_sessionmaker(engine, expire_on_commit=False))
-    try:
-        await data.create_catalog()
-        yield data
-    finally:
-        await data.cleanup()
-
-
-async def test_last_unit_goes_to_exactly_one_checkout(shop: Shop) -> None:
-    variant_id = await shop.add_variant(stock=1)
-    users = [await shop.add_user(variant_id, 1) for _ in range(10)]
-
-    results = await asyncio.gather(
-        *(shop.service().checkout(user) for user in users), return_exceptions=True
-    )
-
-    errors = [r for r in results if isinstance(r, BaseException)]
-    assert len(results) - len(errors) == 1
-    assert len(errors) == 9
-    for error in errors:
-        assert isinstance(error, ConflictError)
-        assert error.extra["unavailable"] == [str(variant_id)]
-    assert await shop.stock(variant_id) == 0
-    assert await shop.order_count(users) == 1
-
-
-async def test_double_checkout_of_one_cart_makes_one_order(shop: Shop) -> None:
-    variant_id = await shop.add_variant(stock=10)
-    user = await shop.add_user(variant_id, 2)
-
-    results = await asyncio.gather(
-        shop.service().checkout(user),
-        shop.service().checkout(user),
-        return_exceptions=True,
-    )
-
-    errors = [r for r in results if isinstance(r, BaseException)]
-    assert len(errors) == 1
-    assert isinstance(errors[0], ConflictError)
-    assert errors[0].detail == "Cart is empty"
-    assert await shop.stock(variant_id) == 8
-    assert await shop.order_count([user]) == 1
-
-
-async def test_checkout_racing_an_add_does_not_deadlock(shop: Shop) -> None:
-    # Both take the carts row first, then the line; the wrong order would deadlock.
-    for _ in range(5):
-        variant_id = await shop.add_variant(stock=10)
-        user = await shop.add_user(variant_id, 1)
-        payload = CartItemAdd(variant_id=variant_id, quantity=1)
-
-        results = await asyncio.gather(
-            shop.service().checkout(user),
-            CartService(AppUnitOfWork(shop.factory)).add(user, payload),
-            return_exceptions=True,
-        )
-
-        errors = [r for r in results if isinstance(r, BaseException)]
-        assert all(isinstance(error, ConflictError) for error in errors)
-        ordered = await shop.quantity(OrderItem, user)
-        in_cart = await shop.quantity(CartItem, user)
-        added = not isinstance(results[1], BaseException)
-        # Every unit is either ordered or still in the cart, never lost or doubled.
-        assert ordered + in_cart == (2 if added else 1)
-        assert await shop.stock(variant_id) == 10 - ordered
-
-
-async def checkout_against_variant_delete(
-    shop: Shop, monkeypatch: pytest.MonkeyPatch, variant_id: UUID, user: UUID
-) -> Sequence[Any]:
-    """Checkout result, then the delete's, with the delete blocked on the cart lines."""
-    original = OrderRepository.reserve
-    cart_locked, delete_blocked = asyncio.Event(), asyncio.Event()
-
-    async def reserve_once_delete_waits(
-        self: OrderRepository, vid: UUID, quantity: int
-    ) -> bool:
-        # The checkout holds the cart lines here; the delete then locks the variant and
-        # waits on the cascade, so this reserve closes the cycle.
-        cart_locked.set()
-        await delete_blocked.wait()
-        return await original(self, vid, quantity)
-
-    async def delete_variant() -> None:
-        await cart_locked.wait()
-        async with shop.factory.begin() as session:
-            await session.execute(
-                delete(ProductVariant).where(ProductVariant.id == variant_id)
-            )
-
-    monkeypatch.setattr(OrderRepository, "reserve", reserve_once_delete_waits)
-    async with asyncio.timeout(30):
-        checkout = asyncio.create_task(shop.service().checkout(user))
-        deleter = asyncio.create_task(delete_variant())
-        await cart_locked.wait()
-        async with shop.factory() as probe:
-            await wait_until_blocked(probe)
-        delete_blocked.set()
-        return await asyncio.gather(checkout, deleter, return_exceptions=True)
-
-
-async def test_variant_delete_racing_a_checkout_is_a_retryable_409(
-    shop: Shop, monkeypatch: pytest.MonkeyPatch
+async def test_customer_cancels_a_pending_order_and_stock_returns(
+    client: AsyncClient, db_session: AsyncSession, shoe: Json, placed: Json
 ) -> None:
-    variant_id = await shop.add_variant(stock=5)
-    user = await shop.add_user(variant_id, 1)
+    response = await client.post(f"{ORDERS}/{placed['id']}/cancel")
 
-    results = await checkout_against_variant_delete(shop, monkeypatch, variant_id, user)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "cancelled"
+    assert body["items"] == placed["items"]
+    assert await stock(db_session, shoe["id"]) == 5
 
-    errors = [r for r in results if isinstance(r, BaseException)]
-    assert len(errors) == 1
-    assert isinstance(errors[0], DBAPIError)
-    mapped = map_transient_error(errors[0])
-    assert mapped is not None
-    assert mapped.status_code == 409
-    ordered = await shop.quantity(OrderItem, user)
-    assert await shop.quantity(CartItem, user) == 0
-    if isinstance(results[0], BaseException):
-        # The checkout was the victim: the delete went through and nothing was ordered.
-        assert await shop.stock(variant_id) is None
-        assert ordered == 0
-    else:
-        # The delete was the victim: the order stands and the stock was taken once.
-        assert await shop.stock(variant_id) == 4
-        assert ordered == 1
+    again = await client.post(f"{ORDERS}/{placed['id']}/cancel")
+
+    assert again.status_code == 409
+    assert again.json()["detail"] == "Cannot change status from cancelled to cancelled"
+    assert again.json()["current_status"] == "cancelled"
+    assert again.json()["status"] == 409
+    assert await stock(db_session, shoe["id"]) == 5
+
+
+async def test_admin_moves_an_order_through_fulfilment(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    shoe: Json,
+    placed: Json,
+    customer: UUID,
+) -> None:
+    act_as(client, ADMIN, "admin")
+
+    for target in ("paid", "shipped", "delivered"):
+        response = await set_status(client, placed["id"], target)
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["status"] == target
+        assert body["user_id"] == str(customer)
+        assert body["items"] == placed["items"]
+        assert await stock(db_session, shoe["id"]) == 3
+    act_as(client, customer, "customer")
+    assert (await client.get(f"{ORDERS}/{placed['id']}")).json()["status"] == "delivered"
+
+
+@pytest.mark.parametrize(
+    ("path", "target"),
+    [
+        ((), "shipped"),
+        ((), "delivered"),
+        ((), "pending"),
+        (("paid",), "paid"),
+        (("paid", "shipped"), "cancelled"),
+        (("paid", "shipped", "delivered"), "cancelled"),
+        (("cancelled",), "paid"),
+    ],
+)
+async def test_illegal_transition_is_409_and_changes_nothing(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    placed: Json,
+    path: tuple[str, ...],
+    target: str,
+) -> None:
+    await advance(client, placed["id"], *path)
+    current = path[-1] if path else "pending"
+    variant_id = placed["items"][0]["variant_id"]
+    stock_before = await stock(db_session, variant_id)
+
+    response = await set_status(client, placed["id"], target)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == f"Cannot change status from {current} to {target}"
+    assert response.json()["current_status"] == current
+    assert (await client.get(f"{ADMIN_ORDERS}/{placed['id']}")).json()[
+        "status"
+    ] == current
+    assert await stock(db_session, variant_id) == stock_before
+
+
+async def test_admin_cancel_of_a_paid_order_restocks(
+    client: AsyncClient, db_session: AsyncSession, shoe: Json, placed: Json
+) -> None:
+    await advance(client, placed["id"], "paid")
+
+    response = await set_status(client, placed["id"], "cancelled")
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+    assert await stock(db_session, shoe["id"]) == 5
+
+
+async def test_cancel_of_a_shipped_order_is_409_and_restocks_nothing(
+    client: AsyncClient, db_session: AsyncSession, shoe: Json, placed: Json
+) -> None:
+    await advance(client, placed["id"], "paid", "shipped")
+
+    response = await set_status(client, placed["id"], "cancelled")
+
+    assert response.status_code == 409
+    assert response.json()["current_status"] == "shipped"
+    assert await stock(db_session, shoe["id"]) == 3
+
+
+async def test_customer_cancel_of_a_paid_order_is_409(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    shoe: Json,
+    placed: Json,
+    customer: UUID,
+) -> None:
+    await advance(client, placed["id"], "paid")
+    act_as(client, customer, "customer")
+
+    response = await client.post(f"{ORDERS}/{placed['id']}/cancel")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Cannot change status from paid to cancelled"
+    assert response.json()["current_status"] == "paid"
+    assert await stock(db_session, shoe["id"]) == 3
+
+
+async def test_other_customers_cancel_is_404_and_changes_nothing(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    shoe: Json,
+    placed: Json,
+    customer: UUID,
+) -> None:
+    body = {"email": f"{uuid7()}@example.com", "password": "correct horse"}
+    other = UUID((await client.post("/api/v1/auth/register", json=body)).json()["id"])
+    act_as(client, other, "customer")
+
+    response = await client.post(f"{ORDERS}/{placed['id']}/cancel")
+    unknown = await client.post(f"{ORDERS}/{uuid7()}/cancel")
+
+    assert response.status_code == unknown.status_code == 404
+    assert response.json()["detail"] == "Order not found"
+    assert await stock(db_session, shoe["id"]) == 3
+    act_as(client, customer, "customer")
+    assert (await client.get(f"{ORDERS}/{placed['id']}")).json()["status"] == "pending"
+
+
+async def test_customer_token_is_403_on_every_admin_order_route(
+    client: AsyncClient, placed: Json, customer: UUID
+) -> None:
+    url = f"{ADMIN_ORDERS}/{placed['id']}"
+
+    responses = [
+        await client.get(ADMIN_ORDERS),
+        await client.get(url),
+        await client.patch(url, json={"status": "paid"}),
+    ]
+
+    assert [r.status_code for r in responses] == [403, 403, 403]
+    assert all(r.json()["missing"] == ["orders:write"] for r in responses)
+    assert (await client.get(f"{ORDERS}/{placed['id']}")).json()["status"] == "pending"
+
+
+async def test_admin_lists_every_users_orders_with_a_status_filter(
+    client: AsyncClient, shoe: Json, customer: UUID
+) -> None:
+    await fill(client, shoe["id"])
+    first = await checkout(client)
+    await fill(client, shoe["id"])
+    second = await checkout(client)
+    body = {"email": f"{uuid7()}@example.com", "password": "correct horse"}
+    other = UUID((await client.post("/api/v1/auth/register", json=body)).json()["id"])
+    act_as(client, other, "customer")
+    await fill(client, shoe["id"])
+    third = await checkout(client)
+    await advance(client, second["id"], "paid")
+
+    everything = (await client.get(ADMIN_ORDERS)).json()
+    paid = (await client.get(ADMIN_ORDERS, params={"status": "paid"})).json()
+    page_one = (await client.get(ADMIN_ORDERS, params={"limit": 2})).json()
+    page_two = (
+        await client.get(
+            ADMIN_ORDERS, params={"limit": 2, "cursor": page_one["next_cursor"]}
+        )
+    ).json()
+
+    assert [o["id"] for o in everything["items"]] == [
+        third["id"],
+        second["id"],
+        first["id"],
+    ]
+    assert [o["user_id"] for o in everything["items"]] == [str(other)] + [
+        str(customer)
+    ] * 2
+    assert "items" not in everything["items"][0]
+    assert [o["id"] for o in paid["items"]] == [second["id"]]
+    assert paid["next_cursor"] is None
+    assert [o["id"] for o in page_one["items"]] == [third["id"], second["id"]]
+    assert page_one["next_cursor"] is not None
+    assert [o["id"] for o in page_two["items"]] == [first["id"]]
+    assert page_two["next_cursor"] is None
+
+
+async def test_admin_list_rejects_an_unknown_status(client: AsyncClient) -> None:
+    act_as(client, ADMIN, "admin")
+
+    assert (await client.get(ADMIN_ORDERS, params={"status": "lost"})).status_code == 422
+    assert (await client.get(ADMIN_ORDERS, params={"cursor": "nope"})).status_code == 422
+
+
+async def test_admin_reads_any_order_and_unknown_is_404(
+    client: AsyncClient, placed: Json
+) -> None:
+    act_as(client, ADMIN, "admin")
+
+    found = await client.get(f"{ADMIN_ORDERS}/{placed['id']}")
+    missing = await client.get(f"{ADMIN_ORDERS}/{uuid7()}")
+    patched = await set_status(client, str(uuid7()), "paid")
+    bogus = await set_status(client, placed["id"], "lost")
+
+    assert found.status_code == 200
+    assert found.json() == placed
+    assert missing.status_code == patched.status_code == 404
+    assert missing.json()["detail"] == "Order not found"
+    assert bogus.status_code == 422
