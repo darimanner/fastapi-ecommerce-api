@@ -5,7 +5,7 @@ from httpx import AsyncClient
 import pytest
 
 from ecommerce.core.security.tokens import issue_token
-from tests.modules.catalog import Json, post
+from tests.modules.catalog import ADMIN_PRODUCTS, Json, post, variant
 
 
 @pytest.fixture
@@ -33,3 +33,21 @@ async def brand(admin: None, client: AsyncClient) -> Json:
 async def category(admin: None, client: AsyncClient) -> Json:
     data: Json = await post(client, "/api/v1/admin/categories", {"name": "Shoes"})
     return data
+
+
+@pytest.fixture
+async def product(client: AsyncClient, brand: Json, category: Json) -> Json:
+    body = {"name": "Trail Runner", "category_id": category["id"]}
+    created: Json = await post(client, ADMIN_PRODUCTS, body)
+    return created
+
+
+@pytest.fixture
+async def shoe(client: AsyncClient, product: Json) -> Json:
+    # Stock 5, price 1000.
+    created = await post(
+        client,
+        f"{ADMIN_PRODUCTS}/{product['id']}/variants",
+        [variant("TR-42", size="42")],
+    )
+    return {**created[0], "product": product}

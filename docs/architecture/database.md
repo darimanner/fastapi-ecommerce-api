@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant). Planned: the soft delete, audit and versioned mixins.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation (the status changes are planned). Planned: the soft delete, audit and versioned mixins.
 
 ## Base & Naming Convention
 
@@ -28,7 +28,7 @@ type_annotation_map = {datetime.datetime: DateTime(timezone=True)}
 
 All datetimes are timezone-aware UTC. JSONB columns name the type explicitly (`mapped_column(JSONB)`).
 
-Money is an `int` in minor units (cents) of the one store currency, never `float` or `Decimal`: sums and comparisons are exact, and Postgres guards the invariant with `CHECK (price >= 0)`. Orders will snapshot the unit price, so a later price change never rewrites history.
+Money is an `int` in minor units (cents) of the one store currency, never `float` or `Decimal`: sums and comparisons are exact, and Postgres guards the invariant with `CHECK (price >= 0)`. Orders snapshot the unit price, so a later price change never rewrites history. Order totals are `BIGINT`, because a sum of `int` prices times quantities can pass 2^31.
 
 ## Catalog Tables
 
@@ -42,7 +42,18 @@ The public listing (`ProductRepository.list_public`) joins each product to a `LA
 - `carts`: one row per user, `user_id` unique and `ON DELETE CASCADE`. `CartRepository.ensure` creates it with a single `INSERT ... ON CONFLICT DO UPDATE ... RETURNING id`, so concurrent first requests share one row.
 - `cart_items`: `UNIQUE (cart_id, variant_id)` and `CHECK (quantity > 0)`; `cart_id` and `variant_id` are `ON DELETE CASCADE` (the `variant_id` index serves the cascade), so a deleted variant drops out of carts. Adding is an upsert that increments the quantity, so concurrent adds never lose an update.
 
-A line holds no price: the cart reads the variant's current price and stock on every request. Stock is checked softly (a resulting quantity above stock is a 409) and nothing is reserved; snapshots and reservation belong to checkout, which is not built yet.
+A line holds no price: the cart reads the variant's current price and stock on every request. Stock is checked softly (a resulting quantity above stock is a 409) and nothing is reserved; snapshots and reservation belong to checkout (see below).
+
+## Order Tables
+
+- `orders`: `user_id` references `users` with no cascade, so a user with orders cannot be deleted and the history is kept. `status` is `String(20)` with `CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled'))`; only `pending` is written today, the transitions are planned. `total` is `BIGINT` with `CHECK (total >= 0)`, `currency` comes from `ORDERS__CURRENCY` (default `USD`), `expires_at` is `now + ORDERS__RESERVATION_TTL` (default 15 minutes; nothing expires orders yet, that is planned). The index `(user_id, id)` serves the per-user keyset list, newest first.
+- `order_items`: `order_id` is `ON DELETE CASCADE`, `variant_id` is `ON DELETE RESTRICT` (both indexed; the `variant_id` index serves the restriction check), `CHECK (quantity > 0)`. `sku`, `product_name` and `unit_price` are snapshots taken at checkout, so the order survives later catalog edits. Options are not snapshotted.
+
+A variant that was ever ordered cannot be deleted: the delete is a 409, and deleting its product is a 409 too, because the cascade to its variants hits the restriction. Deactivate the product instead.
+
+`OrderService.checkout` (`POST /api/v1/orders`, no body, 201 with the order and its items) runs in one Unit of Work. It locks the cart row, then the cart lines (`FOR UPDATE OF cart_items`), the same order as add-to-cart. It then reserves each line with `UPDATE product_variants SET stock = stock - :q WHERE id = :id AND stock >= :q`, in variant id order, inserts the order and its items and empties the cart. An empty cart is a 409 "Cart is empty"; a line whose product is inactive or whose stock is short is a 409 "Some items are unavailable" with every failing variant id in `unavailable`. Both are raised before the commit, so nothing stays reserved and the cart is unchanged. Price and `is_active` are read without locking variants or products, so an admin edit in the same millisecond can race with a checkout; this is accepted. The reasoning and the rejected alternatives are in [ADR-0007](../adr/0007-stock-reservation-conditional-update.md).
+
+`GET /api/v1/orders` lists the caller's orders with keyset pages, newest first; `GET /api/v1/orders/{id}` returns one with its items, and another user's order is a 404.
 
 ## Mixins
 

@@ -82,11 +82,12 @@ class Permission(StrEnum):
     BRANDS_WRITE = "brands:write"
     CART_MANAGE = "cart:manage"
     CATEGORIES_WRITE = "categories:write"
+    ORDERS_OWN = "orders:own"
     PRODUCTS_WRITE = "products:write"
 
 
 ROLE_PERMISSIONS: Mapping[Role, frozenset[Permission]] = {
-    Role.CUSTOMER: frozenset({Permission.CART_MANAGE}),
+    Role.CUSTOMER: frozenset({Permission.CART_MANAGE, Permission.ORDERS_OWN}),
     Role.ADMIN: frozenset(Permission),
 }
 
@@ -112,7 +113,7 @@ admin_router = APIRouter(
 )
 ```
 
-The dependency sits on the router, so every write route of the module is covered, including the variant routes of the products `admin_router`. Public `router`s have no dependency. The cart router carries `cart:manage` (granted to `customer`) and every route acts on the caller's own cart: there is no cart id in any URL.
+The dependency sits on the router, so every write route of the module is covered, including the variant routes of the products `admin_router`. Public `router`s have no dependency. The cart router carries `cart:manage` (granted to `customer`) and every route acts on the caller's own cart: there is no cart id in any URL. The orders router carries `orders:own` (also granted to `customer`) and every route acts on the caller's own orders: another user's order id is a 404, never a 403, so ids do not reveal which orders exist. Admin order routes and an `orders:write` permission come with the status changes and are planned.
 
 - 401: no token, or an expired, malformed or foreign one (`WWW-Authenticate: Bearer`).
 - 403: a valid token whose role lacks a permission; the problem body lists the missing ones in `missing`.

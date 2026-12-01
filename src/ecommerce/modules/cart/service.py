@@ -66,7 +66,8 @@ class CartService:
 
     async def clear(self, user_id: UUID) -> None:
         async with self._uow as uow:
-            if (cart_id := await uow.carts.find(user_id)) is not None:
+            # The carts row first, like checkout, so the multi-row delete cannot deadlock.
+            if (cart_id := await uow.carts.lock(user_id)) is not None:
                 await uow.carts.clear(cart_id)
                 await uow.commit()
 

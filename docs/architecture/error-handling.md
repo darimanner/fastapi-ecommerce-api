@@ -105,6 +105,7 @@ All HTTP errors share one format with the media type `application/problem+json`.
 |-----------|---------|----------|
 | `AppError` | `app_error_handler` | its status, title, detail and extension members |
 | `IntegrityError` | `integrity_error_handler` | mapped by `map_integrity_error`, see below |
+| other `DBAPIError` | `db_error_handler` | deadlock and serialization failures mapped by `map_transient_error`, see below; anything else falls through to the generic 500 |
 | `RedisError` | `redis_error_handler` | 503 |
 | `HTTPException` | `http_error_handler` | its status with the standard phrase as title |
 | `RequestValidationError` | `validation_error_handler` | 422 with `errors[]` |
@@ -117,11 +118,17 @@ Services do not pre-check uniqueness or references with extra queries: the datab
 | sqlstate | Error | Response |
 |----------|-------|----------|
 | `23505` unique | `ConflictError("<field> already exists")` | 409, `errors: [{"field", "message": "already exists"}]` |
-| `23503` foreign key on delete ("is still referenced") | `ConflictError("Resource is still referenced by <table>")` | 409 |
+| `23503` foreign key on delete ("is still referenced"), and `23001` restrict (`ON DELETE RESTRICT`, "is referenced") | `ConflictError("Resource is still referenced by <table>")` | 409 |
 | `23503` foreign key on insert or update | `ValidationFailedError("Referenced <field> does not exist")` | 422, `errors: [{"field", "message": "does not exist"}]` |
 | `23514` check | `ValidationFailedError("Constraint <name> failed")`, name without the `ck_<table>_` prefix | 422 |
 | `23502` not null | `ValidationFailedError("<column> is required")` | 422 |
 | anything else | `AppError()` | generic 500; the original error is logged |
+
+Transient failures that are not integrity errors are mapped by `map_transient_error`; Postgres aborted this side of the conflict, so the client can retry:
+
+| sqlstate | Error | Response |
+|----------|-------|----------|
+| `40P01` deadlock detected, `40001` serialization failure | `ConflictError("Concurrent update, please retry")` | 409 |
 
 The engine is created with `hide_parameters=True` unless `LOGGER__DEBUG=true`, so logged SQL errors do not carry submitted values either.
 

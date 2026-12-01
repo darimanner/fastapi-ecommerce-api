@@ -4,7 +4,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from redis.exceptions import RedisError
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from starlette.exceptions import HTTPException
 import structlog
 
@@ -13,7 +13,7 @@ from ecommerce.core.exceptions.base import (
     ServiceUnavailableError,
     ValidationFailedError,
 )
-from ecommerce.core.exceptions.db import map_integrity_error
+from ecommerce.core.exceptions.db import map_integrity_error, map_transient_error
 from ecommerce.core.observability.logging import log
 
 
@@ -54,6 +54,13 @@ async def integrity_error_handler(request: Request, exc: IntegrityError) -> JSON
     return await app_error_handler(request, error)
 
 
+async def db_error_handler(request: Request, exc: DBAPIError) -> JSONResponse:
+    error = map_transient_error(exc)
+    if error is None:
+        return await unexpected_error_handler(request, exc)
+    return await app_error_handler(request, error)
+
+
 async def redis_error_handler(request: Request, exc: RedisError) -> JSONResponse:
     log.error("redis.error", exc_info=exc)
     error = ServiceUnavailableError()
@@ -88,6 +95,7 @@ async def unexpected_error_handler(request: Request, exc: Exception) -> JSONResp
 def register_exception_handlers(app: FastAPI) -> None:
     app.exception_handler(AppError)(app_error_handler)
     app.exception_handler(IntegrityError)(integrity_error_handler)
+    app.exception_handler(DBAPIError)(db_error_handler)
     app.exception_handler(RedisError)(redis_error_handler)
     app.exception_handler(HTTPException)(http_error_handler)
     app.exception_handler(RequestValidationError)(validation_error_handler)
