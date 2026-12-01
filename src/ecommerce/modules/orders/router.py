@@ -30,7 +30,7 @@ router = APIRouter(
 )
 admin_router = APIRouter(
     prefix="/admin",
-    tags=["orders"],
+    tags=["admin"],
     dependencies=[Depends(requires(Permission.ORDERS_WRITE))],
 )
 

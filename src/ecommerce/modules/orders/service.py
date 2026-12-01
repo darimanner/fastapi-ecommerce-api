@@ -94,6 +94,7 @@ class OrderService:
                 await uow.orders.restock(order_id)
             # After a win the read refreshes the order the update changed behind the
             # identity map; after a loss it tells 404 from 409.
+            # Read after the miss, so a concurrent change can show in `current_status`.
             if user_id is not None and not changed:
                 order = await uow.orders.get_own(user_id, order_id)
             else:
