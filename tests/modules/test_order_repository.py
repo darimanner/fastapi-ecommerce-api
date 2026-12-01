@@ -256,7 +256,7 @@ async def test_change_status_is_a_single_compare_and_set(
     assert not await repo.change_status(
         order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}
     )
-    order = await repo.get(order_id)
+    order = await repo.get_detail(order_id)
     assert order is not None
     assert order.status == OrderStatus.CANCELLED
 
@@ -279,7 +279,7 @@ async def test_change_status_requires_a_source_status(db_session: AsyncSession) 
     order_id, _, _ = await _placed(db_session)
 
     assert not await repo.change_status(order_id, OrderStatus.SHIPPED, {OrderStatus.PAID})
-    order = await repo.get(order_id)
+    order = await repo.get_detail(order_id)
     assert order is not None
     assert order.status == OrderStatus.PENDING
 
@@ -299,13 +299,13 @@ async def test_restock_returns_every_item_quantity(db_session: AsyncSession) -> 
     assert await _stock(db_session, second.id) == 6
 
 
-async def test_get_loads_items_and_fresh_status(db_session: AsyncSession) -> None:
+async def test_get_detail_loads_items_and_fresh_status(db_session: AsyncSession) -> None:
     repo = OrderRepository(db_session)
     order_id, _, _ = await _placed(db_session)
-    assert await repo.get(uuid7()) is None
+    assert await repo.get_detail(uuid7()) is None
     await repo.change_status(order_id, OrderStatus.PAID, {OrderStatus.PENDING})
 
-    order = await repo.get(order_id)
+    order = await repo.get_detail(order_id)
 
     assert order is not None
     assert order.status == OrderStatus.PAID

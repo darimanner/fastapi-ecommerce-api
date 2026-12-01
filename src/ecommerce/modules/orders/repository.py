@@ -168,9 +168,9 @@ class OrderRepository(SQLAlchemyRepository[Order]):
                 .values(stock=variants.c.stock + quantity, updated_at=func.now())
             )
 
-    # Overrides the generic get: items are loaded, and populate_existing refreshes an
-    # order that a Core status update changed behind the identity map.
-    async def get(self, order_id: UUID) -> Order | None:
+    # Items are loaded, and populate_existing refreshes an order that a Core status
+    # update changed behind the identity map.
+    async def get_detail(self, order_id: UUID) -> Order | None:
         stmt = (
             select(Order)
             .where(Order.id == order_id)
