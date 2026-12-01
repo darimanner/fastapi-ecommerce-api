@@ -113,7 +113,7 @@ admin_router = APIRouter(
 )
 ```
 
-The dependency sits on the router, so every write route of the module is covered, including the variant routes of the products `admin_router`. Public `router`s have no dependency. The cart router carries `cart:manage` (granted to `customer`) and every route acts on the caller's own cart: there is no cart id in any URL. The orders router carries `orders:own` (also granted to `customer`) and every route acts on the caller's own orders: another user's order id is a 404, never a 403, so ids do not reveal which orders exist. Admin order routes and an `orders:write` permission come with the status changes and are planned.
+The dependency sits on the router, so every write route of the module is covered, including the variant routes of the products `admin_router`. Public `router`s have no dependency. The cart router carries `cart:manage` (granted to `customer`) and every route acts on the caller's own cart: there is no cart id in any URL. The orders router carries `orders:own` (also granted to `customer`) and every route acts on the caller's own orders: another user's order id is a 404, never a 403, so ids do not reveal which orders exist. The orders `admin_router` carries `orders:write` (admin only): it lists all orders, reads any order and changes any order's status, see [Database](database.md). A customer can only cancel their own pending order, through the `orders:own` router.
 
 - 401: no token, or an expired, malformed or foreign one (`WWW-Authenticate: Bearer`).
 - 403: a valid token whose role lacks a permission; the problem body lists the missing ones in `missing`.
