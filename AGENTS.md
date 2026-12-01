@@ -30,7 +30,7 @@ Change dependencies only with `uv add` / `uv remove`; never edit `uv.lock` by ha
 
 A module stays thin: model, schemas, repository, an explicit router, plus a service, `exceptions.py` or `events.py` only when it has real logic. No empty files. Standard CRUD comes from `core/crud.py::CRUDService`; domain rules go in its `_before_write` hook. A service that needs more than the generic repository declares a UoW Protocol with just its repositories (see `modules/categories/service.py`).
 
-New module checklist: folder, repository in `AppUnitOfWork`, routers in `create_app()` (`main.py`), `make revision`. Reads go on `router` (`/api/v1/<name>`), writes on `admin_router` (`/api/v1/admin/<name>`); every `admin_router` gets `dependencies=[Depends(requires(Permission.<X>_WRITE))]`, and a new resource adds its permission to `modules/auth/permissions.py`.
+New module checklist: folder, repository in `AppUnitOfWork`, routers in `create_app()` (`main.py`), `make revision`. Public and own-data reads go on `router` (`/api/v1/<name>`); writes and admin-only reads of other users' data go on `admin_router` (`/api/v1/admin/<name>`); every `admin_router` gets `dependencies=[Depends(requires(Permission.<X>_WRITE))]`, and a new resource adds its permission to `modules/auth/permissions.py`.
 
 ## Conventions
 
