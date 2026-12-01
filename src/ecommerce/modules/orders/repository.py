@@ -1,4 +1,4 @@
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import NamedTuple
 from uuid import UUID
@@ -21,7 +21,7 @@ from sqlalchemy.orm import selectinload
 
 from ecommerce.infrastructure.repository import SQLAlchemyRepository
 from ecommerce.interfaces.repository import Slice
-from ecommerce.modules.orders.models import Order, OrderItem
+from ecommerce.modules.orders.models import Order, OrderItem, OrderStatus
 
 # Bare tables, so this module does not import the cart and products modules.
 carts = table("carts", column("id", Uuid), column("user_id", Uuid))
@@ -137,6 +137,48 @@ class OrderRepository(SQLAlchemyRepository[Order]):
             delete(cart_items).where(cart_items.c.cart_id == cart_id)
         )
 
+    async def change_status(
+        self,
+        order_id: UUID,
+        target: OrderStatus,
+        sources: Collection[OrderStatus],
+        user_id: UUID | None = None,
+    ) -> bool:
+        stmt = (
+            update(Order)
+            .where(Order.id == order_id, Order.status.in_(sources))
+            .values(status=target, updated_at=func.now())
+            .returning(Order.id)
+        )
+        if user_id is not None:
+            stmt = stmt.where(Order.user_id == user_id)
+        return (await self.session.execute(stmt)).first() is not None
+
+    async def restock(self, order_id: UUID) -> None:
+        # Variant id order, the same as the reservations at checkout, so no deadlock.
+        stmt = (
+            select(OrderItem.variant_id, OrderItem.quantity)
+            .where(OrderItem.order_id == order_id)
+            .order_by(OrderItem.variant_id)
+        )
+        for variant_id, quantity in (await self.session.execute(stmt)).all():
+            await self.session.execute(
+                update(variants)
+                .where(variants.c.id == variant_id)
+                .values(stock=variants.c.stock + quantity, updated_at=func.now())
+            )
+
+    # Overrides the generic get: items are loaded, and populate_existing refreshes an
+    # order that a Core status update changed behind the identity map.
+    async def get(self, order_id: UUID) -> Order | None:
+        stmt = (
+            select(Order)
+            .where(Order.id == order_id)
+            .options(selectinload(Order.items))
+            .execution_options(populate_existing=True)
+        )
+        return await self.session.scalar(stmt)
+
     async def get_own(self, user_id: UUID, order_id: UUID) -> Order | None:
         stmt = (
             select(Order)
@@ -149,6 +191,16 @@ class OrderRepository(SQLAlchemyRepository[Order]):
         self, user_id: UUID, before: UUID | None, limit: int
     ) -> Slice[Order]:
         stmt = select(Order).where(Order.user_id == user_id).order_by(Order.id.desc())
+        if before is not None:
+            stmt = stmt.where(Order.id < before)
+        return await self._slice(stmt, limit)
+
+    async def list_all(
+        self, status: OrderStatus | None, before: UUID | None, limit: int
+    ) -> Slice[Order]:
+        stmt = select(Order).order_by(Order.id.desc())
+        if status is not None:
+            stmt = stmt.where(Order.status == status)
         if before is not None:
             stmt = stmt.where(Order.id < before)
         return await self._slice(stmt, limit)

@@ -10,7 +10,7 @@ from ecommerce.modules.auth.models import User
 from ecommerce.modules.brands.models import Brand
 from ecommerce.modules.cart.models import Cart, CartItem
 from ecommerce.modules.categories.models import Category
-from ecommerce.modules.orders.models import OrderStatus
+from ecommerce.modules.orders.models import TRANSITIONS, OrderStatus
 from ecommerce.modules.orders.repository import CartLine, OrderRepository
 from ecommerce.modules.products.models import Product, ProductVariant
 
@@ -231,6 +231,117 @@ async def test_list_own_is_newest_first_with_keyset(db_session: AsyncSession) ->
     assert [o.id for o in rest.items] == newest_first[2:]
     assert rest.has_next is False
     assert other.id not in {o.id for o in (*page.items, *rest.items)}
+
+
+async def _placed(
+    session: AsyncSession, user_id: UUID | None = None, quantity: int = 1
+) -> tuple[UUID, UUID, ProductVariant]:
+    variant = await _variant(session, stock=10)
+    user_id = user_id or await _user(session)
+    order = await OrderRepository(session).place(
+        user_id, [_line(variant, quantity)], "USD", _expires()
+    )
+    return order.id, user_id, variant
+
+
+async def test_change_status_is_a_single_compare_and_set(
+    db_session: AsyncSession,
+) -> None:
+    repo = OrderRepository(db_session)
+    order_id, _, _ = await _placed(db_session)
+
+    assert await repo.change_status(
+        order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}
+    )
+    assert not await repo.change_status(
+        order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}
+    )
+    order = await repo.get(order_id)
+    assert order is not None
+    assert order.status == OrderStatus.CANCELLED
+
+
+async def test_change_status_scoped_to_user(db_session: AsyncSession) -> None:
+    repo = OrderRepository(db_session)
+    order_id, owner_id, _ = await _placed(db_session)
+    stranger_id = await _user(db_session)
+
+    assert not await repo.change_status(
+        order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}, user_id=stranger_id
+    )
+    assert await repo.change_status(
+        order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}, user_id=owner_id
+    )
+
+
+async def test_change_status_requires_a_source_status(db_session: AsyncSession) -> None:
+    repo = OrderRepository(db_session)
+    order_id, _, _ = await _placed(db_session)
+
+    assert not await repo.change_status(order_id, OrderStatus.SHIPPED, {OrderStatus.PAID})
+    order = await repo.get(order_id)
+    assert order is not None
+    assert order.status == OrderStatus.PENDING
+
+
+async def test_restock_returns_every_item_quantity(db_session: AsyncSession) -> None:
+    repo = OrderRepository(db_session)
+    user_id = await _user(db_session)
+    first = await _variant(db_session, stock=10)
+    second = await _variant(db_session, stock=4)
+    order = await repo.place(
+        user_id, [_line(first, 3), _line(second, 2)], "USD", _expires()
+    )
+
+    await repo.restock(order.id)
+
+    assert await _stock(db_session, first.id) == 13
+    assert await _stock(db_session, second.id) == 6
+
+
+async def test_get_loads_items_and_fresh_status(db_session: AsyncSession) -> None:
+    repo = OrderRepository(db_session)
+    order_id, _, _ = await _placed(db_session)
+    assert await repo.get(uuid7()) is None
+    await repo.change_status(order_id, OrderStatus.PAID, {OrderStatus.PENDING})
+
+    order = await repo.get(order_id)
+
+    assert order is not None
+    assert order.status == OrderStatus.PAID
+    assert len(order.items) == 1
+
+
+async def test_list_all_filters_by_status_and_pages_newest_first(
+    db_session: AsyncSession,
+) -> None:
+    repo = OrderRepository(db_session)
+    first, _, _ = await _placed(db_session)
+    second, _, _ = await _placed(db_session)
+    third, _, _ = await _placed(db_session)
+    await repo.change_status(second, OrderStatus.PAID, {OrderStatus.PENDING})
+
+    everything = await repo.list_all(None, None, 100)
+    ids = [o.id for o in everything.items]
+    assert [i for i in ids if i in {first, second, third}] == [third, second, first]
+
+    paid = await repo.list_all(OrderStatus.PAID, None, 100)
+    assert [o.id for o in paid.items] == [second]
+
+    page = await repo.list_all(OrderStatus.PENDING, None, 1)
+    assert [o.id for o in page.items] == [third]
+    assert page.has_next is True
+    rest = await repo.list_all(OrderStatus.PENDING, third, 1)
+    assert [o.id for o in rest.items] == [first]
+    assert rest.has_next is False
+
+
+def test_final_statuses_have_no_exit() -> None:
+    assert TRANSITIONS[OrderStatus.DELIVERED] == frozenset()
+    assert TRANSITIONS[OrderStatus.CANCELLED] == frozenset()
+    assert TRANSITIONS[OrderStatus.PENDING] == {OrderStatus.PAID, OrderStatus.CANCELLED}
+    assert TRANSITIONS[OrderStatus.PAID] == {OrderStatus.SHIPPED, OrderStatus.CANCELLED}
+    assert TRANSITIONS[OrderStatus.SHIPPED] == {OrderStatus.DELIVERED}
 
 
 async def test_ordered_variant_cannot_be_deleted(db_session: AsyncSession) -> None:
