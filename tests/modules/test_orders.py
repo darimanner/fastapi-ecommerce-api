@@ -4,11 +4,14 @@ from uuid import UUID, uuid7
 
 from httpx import AsyncClient, Response
 import pytest
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ecommerce.config.settings import settings
+from ecommerce.modules.orders.models import Order, OrderStatus
+from ecommerce.modules.orders.service import OrderService
 from ecommerce.modules.products.models import ProductVariant
+from ecommerce.uow import AppUnitOfWork
 from tests.modules.catalog import ADMIN_PRODUCTS, Json, act_as, post, variant
 
 ORDERS = "/api/v1/orders"
@@ -518,3 +521,74 @@ async def test_admin_reads_any_order_and_unknown_is_404(
     assert missing.status_code == patched.status_code == 404
     assert missing.json()["detail"] == "Order not found"
     assert bogus.status_code == 422
+
+
+async def make_overdue(session: AsyncSession, order_id: str, hours: int = 1) -> None:
+    stmt = (
+        update(Order)
+        .where(Order.id == UUID(order_id))
+        .values(expires_at=datetime.now(UTC) - timedelta(hours=hours))
+    )
+    await session.execute(stmt)
+
+
+async def order_status(session: AsyncSession, order_id: str) -> OrderStatus | None:
+    return await session.scalar(select(Order.status).where(Order.id == UUID(order_id)))
+
+
+def order_service(
+    session_factory: async_sessionmaker[AsyncSession],
+) -> OrderService:
+    return OrderService(AppUnitOfWork(session_factory))
+
+
+async def test_expire_cancels_an_overdue_order_once_and_restocks(
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    shoe: Json,
+    placed: Json,
+) -> None:
+    await make_overdue(db_session, placed["id"])
+    service = order_service(session_factory)
+
+    assert await service.expire(UUID(placed["id"])) is True
+    assert await order_status(db_session, placed["id"]) == OrderStatus.CANCELLED
+    assert await stock(db_session, shoe["id"]) == 5
+    assert await service.expire(UUID(placed["id"])) is False
+    assert await stock(db_session, shoe["id"]) == 5
+
+
+async def test_expire_leaves_a_paid_order_alone(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    shoe: Json,
+    placed: Json,
+) -> None:
+    await advance(client, placed["id"], "paid")
+    await make_overdue(db_session, placed["id"])
+
+    assert await order_service(session_factory).expire(UUID(placed["id"])) is False
+    assert await order_status(db_session, placed["id"]) == OrderStatus.PAID
+    assert await stock(db_session, shoe["id"]) == 3
+
+
+async def test_overdue_lists_the_oldest_pending_up_to_the_limit(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    session_factory: async_sessionmaker[AsyncSession],
+    shoe: Json,
+    placed: Json,
+) -> None:
+    await fill(client, shoe["id"])
+    second = await checkout(client)
+    await fill(client, shoe["id"])
+    fresh = await checkout(client)
+    await make_overdue(db_session, placed["id"], hours=2)
+    await make_overdue(db_session, second["id"], hours=1)
+    service = order_service(session_factory)
+    now = datetime.now(UTC)
+
+    assert await service.overdue(now) == [UUID(placed["id"]), UUID(second["id"])]
+    assert await service.overdue(now, 1) == [UUID(placed["id"])]
+    assert UUID(fresh["id"]) not in await service.overdue(now)

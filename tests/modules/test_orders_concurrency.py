@@ -1,10 +1,11 @@
 import asyncio
 from collections.abc import AsyncIterator, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid7
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -286,6 +287,57 @@ async def test_cancel_racing_mark_paid_has_one_winner(shop: Shop) -> None:
         assert paid.extra["current_status"] == OrderStatus.CANCELLED
         assert await shop.order_status(order_id) == OrderStatus.CANCELLED
         assert await shop.stock(variant_id) == 5
+
+
+async def overdue_order(shop: Shop) -> tuple[UUID, UUID, UUID]:
+    """A `pending_order` whose reservation expired an hour ago."""
+    variant_id, user, order_id = await pending_order(shop)
+    async with shop.factory.begin() as session:
+        await session.execute(
+            update(Order)
+            .where(Order.id == order_id)
+            .values(expires_at=datetime.now(UTC) - timedelta(hours=1))
+        )
+    return variant_id, user, order_id
+
+
+async def test_expire_racing_mark_paid_has_one_winner(shop: Shop) -> None:
+    variant_id, _, order_id = await overdue_order(shop)
+
+    async with asyncio.timeout(30):
+        expired, paid = await asyncio.gather(
+            shop.service().expire(order_id),
+            shop.service().change_status(order_id, OrderStatus.PAID),
+            return_exceptions=True,
+        )
+
+    assert isinstance(expired, bool)
+    if expired:
+        assert isinstance(paid, ConflictError)
+        assert paid.extra["current_status"] == OrderStatus.CANCELLED
+        assert await shop.order_status(order_id) == OrderStatus.CANCELLED
+        assert await shop.stock(variant_id) == 5
+    else:
+        assert not isinstance(paid, BaseException)
+        assert await shop.order_status(order_id) == OrderStatus.PAID
+        assert await shop.stock(variant_id) == 3
+
+
+async def test_expire_racing_a_customer_cancel_restocks_once(shop: Shop) -> None:
+    variant_id, user, order_id = await overdue_order(shop)
+
+    async with asyncio.timeout(30):
+        expired, cancel = await asyncio.gather(
+            shop.service().expire(order_id),
+            shop.service().cancel(user, order_id),
+            return_exceptions=True,
+        )
+
+    assert isinstance(expired, bool)
+    # Exactly one of the two cancelled it.
+    assert expired == isinstance(cancel, ConflictError)
+    assert await shop.order_status(order_id) == OrderStatus.CANCELLED
+    assert await shop.stock(variant_id) == 5
 
 
 async def test_two_cancels_restock_exactly_once(shop: Shop) -> None:
