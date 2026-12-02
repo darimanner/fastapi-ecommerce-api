@@ -1,8 +1,8 @@
 # Error Handling
 
-> Status: partially implemented
+> Status: implemented
 >
-> Implemented: the exception hierarchy (including `RateLimitedError`, 429), RFC 7807 handlers and database error mapping below.
+> Exists today: the exception hierarchy (including `RateLimitedError`, 429), RFC 7807 handlers and database error mapping below.
 
 ## Principles
 
