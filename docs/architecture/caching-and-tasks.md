@@ -109,14 +109,17 @@ What this means for behavior:
 
 - Expiry takes effect when the sweep runs, up to a minute after `expires_at`. Until then the order is still `pending` and its stock is still reserved, so it can still be marked paid; the status CAS picks one winner. If the sweep wins, the admin gets a 409 with `current_status=cancelled`.
 - A lost scheduler message is made up by the next run, which picks up whatever is still overdue. A duplicate message is harmless: the second expiry of an order loses the CAS. See [ADR-0008](../adr/0008-reservation-expiry-periodic-sweep.md).
+- The stream is capped at about 1000 messages. Trimmed or old unacknowledged messages are dropped, and the sweep does not care: the next run picks up whatever is still overdue.
+- If the worker is down while the scheduler runs, the missed minutes queue up and replay as a short burst of no-op runs when it comes back; the CAS makes them harmless.
+- The task logs nothing when there is no work, so an idle worker and a dead one look the same until metrics exist (planned with observability).
 
 ### FastAPI BackgroundTasks vs Taskiq
 
 | | `BackgroundTasks` | Taskiq |
 |--|------------------|--------|
 | Where it runs | in the same process after the response | separate worker |
-| Persistent | no: lost on restart | yes: via the broker |
-| Retry | no | yes |
+| Persistent | no: lost on restart | yes, as durable as the broker |
+| Retry | no | yes (middleware, not used here) |
 | Good for | best-effort logs, lightweight operations | scheduled sweeps, email, webhooks, reports |
 
 **Rule**: if the task matters, use Taskiq. If "it's fine without it", use `BackgroundTasks`. Nothing uses `BackgroundTasks` today.

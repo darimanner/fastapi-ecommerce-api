@@ -11,7 +11,7 @@ Checkout reserves stock and sets `expires_at` ([ADR-0007](0007-stock-reservation
 
 A Taskiq task, `expire_orders`, runs every minute (cron `* * * * *`, set as the task's schedule label; one scheduler process publishes it, a worker runs it). Each run lists up to `EXPIRE_BATCH` (500) ids of orders with `status = 'pending' AND expires_at < :now`, oldest first, and expires each one in its own transaction: the status compare-and-set `pending -> cancelled`, then the restock only if this call won, then commit. A partial index on `(expires_at) WHERE status = 'pending'` serves the query. A database error on one order is logged (`orders.expire_failed`) and the run continues; the order is retried on the next run.
 
-The stage 6 compare-and-set carries the correctness: it lets exactly one of the sweep, a customer cancel and a mark paid win, and only the winner restocks, so the stock comes back once. The sweep adds no lock, flag or state of its own. Exactly one scheduler must run.
+The status compare-and-set ([Order status changes](../architecture/database.md#order-status-changes)) carries the correctness: it lets exactly one of the sweep, a customer cancel and a mark paid win, and only the winner restocks, so the stock comes back once. The sweep adds no lock, flag or state of its own. Exactly one scheduler must run.
 
 ## Consequences
 
@@ -20,7 +20,7 @@ The stage 6 compare-and-set carries the correctness: it lets exactly one of the 
 - Robust to lost messages and restarts: the state is in the database, so the next run finds whatever is still overdue. Nothing is scheduled per order, so nothing can be forgotten.
 - Idempotent through the CAS: a duplicate message or a second scheduler expires nothing twice.
 - One transaction per order has the same lock order as a customer cancel (the orders row, then items in variant id order), so the sweep cannot deadlock against checkout, and one failing order does not roll back the others.
-- No new moving part beyond the broker and scheduler the project needs for other tasks anyway.
+- No new moving part beyond the broker and scheduler, which planned tasks (email, webhooks) will reuse.
 
 **Negative:**
 
@@ -31,7 +31,7 @@ The stage 6 compare-and-set carries the correctness: it lets exactly one of the 
 
 **Neutral:**
 
-- Shown by tests on real commits: the sweep racing mark paid (one winner), the sweep racing a customer cancel (stock restored once), and a database error on one order not stopping the others.
+- Shown by tests on real commits: the sweep racing mark paid (one winner) and the sweep racing a customer cancel (stock restored once). A database error on one order not stopping the others is shown with an injected error.
 - The period counts from the scheduler's start, not from the top of the minute.
 
 ## Alternatives Considered
