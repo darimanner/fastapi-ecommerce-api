@@ -3,7 +3,15 @@ from datetime import datetime
 from enum import StrEnum
 import uuid
 
-from sqlalchemy import BigInteger, CheckConstraint, DateTime, ForeignKey, Index, String
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from ecommerce.core.db.mixins.timestamp import TimestampMixin
@@ -38,6 +46,8 @@ class Order(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("total >= 0", name="total_non_negative"),
         # Serves the per-user keyset list (newest first).
         Index(None, "user_id", "id"),
+        # Serves the expiry sweep; partial, so it only holds the few pending orders.
+        Index(None, "expires_at", postgresql_where=text("status = 'pending'")),
     )
 
     # No ondelete: a user with orders cannot be deleted, order history is kept.
