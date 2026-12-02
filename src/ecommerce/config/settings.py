@@ -1,8 +1,9 @@
 from datetime import timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
 from pydantic import (
     BaseModel,
+    BeforeValidator,
     Field,
     PostgresDsn,
     RedisDsn,
@@ -10,7 +11,7 @@ from pydantic import (
     UrlConstraints,
     ValidationError,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class AppSettings(BaseModel):
@@ -46,6 +47,34 @@ class OrderSettings(BaseModel):
     reservation_ttl: timedelta = Field(timedelta(minutes=15), gt=timedelta(0))
 
 
+class Rate(NamedTuple):
+    limit: int
+    window: int  # seconds
+
+
+_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+
+
+def _parse_rate(value: object) -> object:
+    if not isinstance(value, str):
+        return value
+    count, _, unit = value.partition("/")
+    if not count.isdecimal() or int(count) < 1 or unit not in _UNITS:
+        raise ValueError(f"expected '<N>/<{'|'.join(_UNITS)}>', N >= 1, got {value!r}")
+    return Rate(int(count), _UNITS[unit])
+
+
+# NoDecode: a tuple type makes pydantic-settings JSON-decode the env string first.
+RateSetting = Annotated[Rate, NoDecode, BeforeValidator(_parse_rate)]
+
+
+class RateLimitSettings(BaseModel):
+    enabled: bool = True
+    default: RateSetting = Rate(100, 60)
+    login: RateSetting = Rate(5, 60)
+    registration: RateSetting = Rate(3, 3600)
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env", env_nested_delimiter="__", extra="ignore"
@@ -55,6 +84,7 @@ class Settings(BaseSettings):
     logger: LoggerSettings = LoggerSettings()
     catalog: CatalogSettings = CatalogSettings()
     orders: OrderSettings = OrderSettings()
+    rate_limit: RateLimitSettings = RateLimitSettings()
     # Validating an empty default reports DATABASE__URL instead of DATABASE.
     database: DatabaseSettings = Field(default_factory=dict, validate_default=True)
     redis: RedisSettings = Field(default_factory=dict, validate_default=True)
