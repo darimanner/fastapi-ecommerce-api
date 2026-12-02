@@ -1,3 +1,5 @@
+import asyncio
+
 from redis.asyncio import Redis
 
 from ecommerce.config.settings import Rate
@@ -21,6 +23,16 @@ async def test_allows_up_to_limit_then_rejects_without_counting(redis: Redis) ->
     assert results[3].retry_after == WINDOW - 10 + 1
     assert results[3].limit == 3
     assert await redis.get(f"{PREFIX}:1000") == b"3"
+
+
+async def test_concurrent_hits_never_overshoot_the_limit(redis: Redis) -> None:
+    rate = Rate(10, WINDOW)
+    now = START + 10
+
+    results = await asyncio.gather(*(hit(redis, PREFIX, rate, now) for _ in range(30)))
+
+    assert sum(r.allowed for r in results) == 10
+    assert await redis.get(f"{PREFIX}:1000") == b"10"
 
 
 async def test_previous_window_counts_by_remaining_weight(redis: Redis) -> None:

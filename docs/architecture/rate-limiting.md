@@ -109,6 +109,6 @@ The Redis client has a 1 second socket and connect timeout. While failing open, 
 
 ## Tests
 
-- `tests/core/test_rate_limit.py` runs `hit` against a real Redis (testcontainers): the limit, rejected hits not counted, the weight of the previous window, `Retry-After` in each branch, `Reset`, the key expiry and a fresh limit after an idle window.
-- `tests/test_rate_limit.py` goes through HTTP with small rates: the global limit per IP and its problem+json, health endpoints not limited, clients limited independently, the login and registration limits, Redis down (public reads pass, registration returns 503) and the disabled limiter.
+- `tests/core/test_rate_limit.py` runs `hit` against a real Redis (testcontainers): the limit, rejected hits not counted, the weight of the previous window, `Retry-After` in each branch, `Reset`, the key expiry, a fresh limit after an idle window and 30 concurrent hits letting exactly `limit` through.
+- `tests/test_rate_limit.py` goes through HTTP with small rates and the clock (`rate_limit._now`) pinned mid-window: the global limit per IP and its problem+json, health endpoints not limited, clients limited independently, IPv6 clients keyed by `/64`, the login and registration limits, Redis down (public reads pass, registration returns 503) and the disabled limiter.
 - `tests/conftest.py` sets `RATE_LIMIT__ENABLED=false` so other tests are not limited; rate limit tests switch it on with `monkeypatch`. The middleware resolves Redis through `app.dependency_overrides`, so tests can swap the client the same way they do for any dependency.

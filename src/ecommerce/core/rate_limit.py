@@ -16,6 +16,9 @@ from ecommerce.core.exceptions.handlers import problem
 from ecommerce.core.observability.logging import log
 from ecommerce.core.redis import RedisClient, get_redis
 
+# Module-level so HTTP tests can pin the clock inside a window.
+_now = time.time
+
 # Read, check and increment in one script so concurrent requests cannot overshoot the
 # limit. Rejected hits are not counted.
 _SLIDING_WINDOW = """
@@ -119,7 +122,7 @@ class RateLimit:
             redis,
             f"rate_limit:{self.scope}:{_client_ip(request.scope)}",
             rate,
-            time.time(),
+            _now(),
         )
         # The middleware puts this result in the headers instead of the global one.
         request.state.rate_limit = result
@@ -147,7 +150,7 @@ class RateLimitMiddleware:
             # Resolved by hand to honor dependency_overrides, which tests rely on.
             redis = scope["app"].dependency_overrides.get(get_redis, get_redis)()
             result = await hit(
-                redis, f"rate_limit:default:{_client_ip(scope)}", rate, time.time()
+                redis, f"rate_limit:default:{_client_ip(scope)}", rate, _now()
             )
         except RedisError as exc:
             # Fail open: a Redis outage must not take the whole API down.

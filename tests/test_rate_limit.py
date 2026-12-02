@@ -4,6 +4,7 @@ from redis.asyncio import Redis
 import structlog
 
 from ecommerce.config.settings import Rate, settings
+from ecommerce.core import rate_limit
 from ecommerce.core.redis import get_redis
 from ecommerce.main import app
 
@@ -15,6 +16,8 @@ LOGIN = "/api/v1/auth/login"
 @pytest.fixture
 def limits(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     monkeypatch.setattr(settings.rate_limit, "enabled", True)
+    # Mid-window, so a few requests never straddle a window boundary.
+    monkeypatch.setattr(rate_limit, "_now", lambda: 60 * 1000 + 30)
     return monkeypatch
 
 
