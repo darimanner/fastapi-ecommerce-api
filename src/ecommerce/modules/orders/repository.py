@@ -13,6 +13,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    literal_column,
     select,
     table,
     update,
@@ -171,7 +172,9 @@ class OrderRepository(SQLAlchemyRepository[Order]):  # noqa: PLR0904  one method
     async def list_overdue(self, now: datetime, limit: int) -> list[UUID]:
         stmt = (
             select(Order.id)
-            .where(Order.status == OrderStatus.PENDING, Order.expires_at < now)
+            # A literal, not a bind parameter: a generic prepared plan cannot prove the
+            # parameter implies the partial index predicate, so it would skip the index.
+            .where(Order.status == literal_column("'pending'"), Order.expires_at < now)
             .order_by(Order.expires_at)
             .limit(limit)
         )
