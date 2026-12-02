@@ -51,5 +51,6 @@ async def hit(redis: Redis, key_prefix: str, rate: Rate, now: float) -> RateLimi
         limit=limit,
         remaining=max(0, math.floor(limit - count)),
         reset=int(now - elapsed + window),
-        retry_after=max(1, math.ceil(wait)),
+        # `wait` is where count == limit, which is still rejected: go one past it.
+        retry_after=max(1, math.floor(wait) + 1),
     )
