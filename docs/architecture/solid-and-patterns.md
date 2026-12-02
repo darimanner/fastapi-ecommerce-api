@@ -16,7 +16,6 @@ When a class with two responsibilities appears (`BrandServiceAndCache`), split i
 
 ### O - Open/Closed
 - A new domain is added by creating a `modules/foo/` folder, with no changes to `core/` and `interfaces/`
-- A new rate-limiting strategy is a new `RateLimitStrategy`, not an edit of an existing one
 - A new payment provider is an implementation of the `PaymentGateway` Protocol
 
 ### L - Liskov Substitution
@@ -67,11 +66,11 @@ DI is done through FastAPI `Depends`. In tests it is replaced with `FakeUnitOfWo
 | Repository | `infrastructure/repository.py` | Hide DB details from the service |
 | Unit of Work | `infrastructure/unit_of_work.py` | Transaction boundary |
 | Dependency Injection | `core/deps`, `modules/*/deps.py` | Replaceable in tests |
-| Strategy | `core/rate_limiter/strategies.py`, payment gateways | Pluggable algorithms |
+| Strategy | payment gateways | Pluggable algorithms |
 | Specification | `core/repository/spec.py` (optional) | Composable filters |
 | Factory | `get_service` functions in `*/deps.py` | Assembling dependencies |
 | Observer / Event Bus | `core/events/bus.py` | Decoupling modules |
-| Decorator | `@cached`, `@rate_limited` | Cross-cutting concerns |
+| Decorator | `@cached` | Cross-cutting concerns |
 | Middleware Chain | FastAPI middleware stack | Request processing pipeline |
 | Adapter | `core/cache/redis.py` to `CacheBackend` | Vendor isolation |
 | Protocol (structural typing) | `interfaces/*` | Duck typing checked by mypy |

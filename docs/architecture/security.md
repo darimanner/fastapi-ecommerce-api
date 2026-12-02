@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Authentication and authorization (RBAC) are built. Security headers, CORS, rate limiting, dependency vulnerability scanning, the audit trail and idempotency are planned; their sections below are design only and are marked so.
+Authentication and authorization (RBAC) are built. Rate limiting is built too. Security headers, CORS, dependency vulnerability scanning, the audit trail and idempotency are planned; their sections below are design only and are marked so.
 
 ## Authentication
 
@@ -37,7 +37,7 @@ Redis errors map to 503 through the global handler: authentication fails closed 
 - A ban (`is_active = false`) or a role change applies at the next refresh, not immediately. `GET /users/me` does not check `is_active`.
 - If the database or Redis fails right after `GETDEL`, the old refresh token is already spent and the user logs in again.
 - Refresh token reuse detection (revoking the whole token family when a spent token is replayed) is not built.
-- There is no rate limit on login and register until the rate limiting stage. Each attempt costs one argon2 hash (about 64 MiB of memory, run in the default thread pool).
+- Login and register are limited per client IP (5 per minute and 3 per hour by default), because each attempt costs one argon2 hash (about 64 MiB of memory, run in the default thread pool). The limit is by IP only: there is no per-email limit, so guessing one account's password from many addresses is not caught. If Redis is down these two endpoints return 503 rather than skip the limit.
 
 ### CSRF and enumeration
 
@@ -157,9 +157,9 @@ Never log secrets: a structlog processor masks the keys `password|secret|token|a
 
 ## Rate Limiting
 
-> Status: planned
+> Status: implemented
 
-See [Rate Limiting](rate-limiting.md). Applied globally, with stricter limits on auth endpoints (login: 5/min, register: 3/hour).
+See [Rate Limiting](rate-limiting.md). A global limit per client IP on `/api/` (100/minute by default), with stricter limits on login (5/minute) and registration (3/hour). Redis down: the global limit fails open, login and registration fail closed with 503.
 
 ## Input Validation
 

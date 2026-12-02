@@ -32,7 +32,7 @@ This document is the entry point to the project's architecture documentation.
 ### Infrastructure
 
 - [Caching & Background Tasks](architecture/caching-and-tasks.md) - Redis, Taskiq
-- [Rate Limiting](architecture/rate-limiting.md) - custom middleware
+- [Rate Limiting](architecture/rate-limiting.md) - global middleware, login and registration limits
 - [Testing](architecture/testing.md) - strategy, factories, testcontainers
 - [Deployment](architecture/deployment.md) - Dockerfile, CI/CD, envs
 

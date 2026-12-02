@@ -53,10 +53,7 @@ src/ecommerce/
 │   │   ├── middleware.py     # request id
 │   │   ├── tracing.py        # OpenTelemetry
 │   │   └── metrics.py        # Prometheus
-│   ├── rate_limiter/
-│   │   ├── middleware.py
-│   │   ├── strategies.py     # by_ip, by_user
-│   │   └── backend.py
+│   ├── rate_limit.py         # sliding window counter in Redis, middleware, RateLimit dependency
 │   └── deps/                 # Cross-cutting DI (current_user, etc.)
 │
 ├── api/

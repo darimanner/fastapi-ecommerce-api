@@ -1,92 +1,75 @@
 # Rate Limiting
 
-> Status: planned
+> Status: implemented
+>
+> Exists today: a global per-IP limit on `/api/` and stricter limits on login and registration, all in `core/rate_limit.py`. Not built: limits per user or per email, a per-route limit on anything else, and Redis Cluster support.
 
-## State of the libraries in 2026
+The choice of a custom limiter over a library is in [ADR-0009](../adr/0009-custom-sliding-window-rate-limiter.md).
 
-| Library | Status | Notes |
-|---------|--------|-------|
-| `slowapi` | active, used in production | "alpha quality" in the README, decorator-based, requires an explicit `request` parameter in every endpoint |
-| `fastapi-limiter` | low activity | last release > 12 months ago, effectively abandoned |
-| `asgi-ratelimit` | maintained, Redis-only | centralized rules, ASGI middleware |
+## How it works
 
-## Project decision: custom middleware
+Two parts in one module, both counting through the same function, `hit(redis, key_prefix, rate, now)`:
 
-Why build our own instead of using a library:
+- `RateLimitMiddleware` (ASGI, registered in `create_app()`) applies the `default` limit to every request whose path starts with `/api/`. `/health/*`, `/docs` and `/openapi.json` are not limited.
+- `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. They apply a stricter limit on top of the global one.
 
-1. Full control over the key strategy (IP, user, endpoint, combination)
-2. Correct `X-RateLimit-*` headers (Limit, Remaining, Reset)
-3. RFC 7807 in the error body (like everywhere else in the project)
-4. Demonstrates an understanding of the mechanism for the portfolio
-5. No hard dependency on a half-abandoned package
+The middleware is added before `request_context`, so `request_context` stays outermost and a 429 is logged with a request id.
 
-Implementation size: 150-250 lines. Fully covered by tests.
+A request to a limited route is counted twice: once against the global budget, then against the route's own. The global check runs first, so a request rejected by a route limit has already used one unit of the global budget.
 
-## Algorithm: Sliding Window Counter
+## Algorithm: sliding window counter
 
-More accurate than a fixed window (no burst problem at the window boundary), lighter than a sliding log (does not store every request).
-
-The idea: look at the **current window + a weighted part of the previous one**:
+A fixed window lets a client send `limit` requests at the end of one window and `limit` more at the start of the next. A sliding log fixes that but stores every request. The sliding window counter keeps one integer per window and estimates the sliding count from two of them:
 
 ```
-weight = 1 - (time_in_current_window / window_size)
-count = current_window_count + previous_window_count * weight
+elapsed = now % window
+weight  = 1 - elapsed / window
+count   = current_window_count + previous_window_count * weight
 ```
 
-In Redis via an atomic pipeline:
+If `count >= limit` the request is rejected and nothing is incremented. Otherwise the current window's counter is incremented and the request is allowed.
+
+The estimate assumes the previous window's requests were spread evenly, so the count is approximate: it over-counts when that traffic came early in the previous window and under-counts when it came late.
+
+Read, check and increment run as one Lua script (`register_script`), so concurrent requests cannot both pass the check at `limit - 1`. Rejected requests are not counted, so a client that keeps retrying does not extend its own lockout.
+
+### Keys
 
 ```
-INCR key
-EXPIRE key window_seconds NX  (only if the key is new)
-GET key_previous
+rate_limit:{scope}:{client_ip}:{window_index}      window_index = int(now // window)
 ```
 
-## Structure
+`scope` is `default`, `login` or `registration`. The script reads the current and the previous index. The current key gets `EXPIRE 2 * window` on every increment, so an idle client's keys disappear after two windows. The keys have no hash tag, so the script touches two keys that may live in different slots: this targets a single Redis node, not Redis Cluster.
 
-```
-core/rate_limiter/
-├── middleware.py    # ASGI middleware, entry point
-├── strategies.py    # KeyStrategy: ByIP, ByUser, ByIPAndPath
-├── backend.py       # RateLimitBackend Protocol + RedisRateLimitBackend
-└── policies.py      # RateLimitPolicy(limit, window, strategy)
-```
+### Client IP
 
-## Configuration
-
-In `config/settings.py`:
-
-```python
-class RateLimitSettings(BaseModel):
-    enabled: bool = True
-    default_policy: str = "100/minute"  # global fallback
-    auth_login_policy: str = "5/minute"  # stricter for login
-    auth_register_policy: str = "3/hour"
-```
-
-Per-route override via a dependency:
-
-```python
-@router.post("/login", dependencies=[Depends(RateLimit("5/minute", by="ip"))])
-async def login(...): ...
-```
+The key uses `scope["client"][0]`, or `unknown` when the server gives no client address. An IPv6 address is replaced by its `/64` network (`2001:db8:0:1::/64`), because one client usually controls a whole `/64` and a full-address key would hand it 2^64 budgets and inflate the key count. An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`, as a dual-stack socket reports IPv4 clients) is keyed by the IPv4 address. IPv4 addresses are used as they are, and so is any value that does not parse as an IP address. The limiter never parses `X-Forwarded-For` itself, because the header is client-controlled. Behind a proxy, uvicorn rewrites the client address; see [Deployment](deployment.md#client-ip-behind-a-proxy).
 
 ## Response headers
 
-```
-X-RateLimit-Limit: 100
-X-RateLimit-Remaining: 73
-X-RateLimit-Reset: 1700003600
-Retry-After: 27        # only on 429
-```
+A response to a limited request carries these headers, except when Redis is down and the global limit fails open (no headers), and except an unhandled 500, which is rendered outside the middleware:
 
-## 429 error body
+| Header | Meaning |
+|--------|---------|
+| `X-RateLimit-Limit` | the limit that applies |
+| `X-RateLimit-Remaining` | `max(0, floor(limit - count))`, with `count` taken after this request was counted |
+| `X-RateLimit-Reset` | epoch second at which the current window ends |
+| `Retry-After` | on 429 only: whole seconds to wait |
 
-In RFC 7807 format (like all other errors):
+When a route limit ran (login, registration), its numbers are in the headers instead of the global ones.
+
+`X-RateLimit-Reset` is the end of the current fixed window, which is when the counter's key rolls over. It is not the moment the budget is restored: with the sliding count, a client can regain capacity before `Reset`, or still be limited after it while the previous window weighs in.
+
+`Retry-After` is the time until the sliding count drops below the limit, rounded to a whole second strictly past that instant (`max(1, floor(wait) + 1)`). At the instant the count equals the limit the request is still rejected, so a client that waits exactly `Retry-After` seconds is accepted. `wait` is `window - elapsed` when the current window alone is full, and `window * (1 - (limit - cur) / prev) - elapsed` when the previous window's weight is what has to shrink.
+
+## 429 response
+
+Problem+json like every other error, built from `RateLimitedError` (`core/exceptions/base.py`). The middleware builds the response itself; the dependencies raise the error and the global handler renders it.
 
 ```json
 {
-  "type": "https://api.example.com/errors/rate-limited",
-  "title": "Too many requests",
+  "type": "too-many-requests",
+  "title": "Too Many Requests",
   "status": 429,
   "detail": "Rate limit exceeded: 5 per 60 seconds",
   "instance": "/api/v1/auth/login",
@@ -94,15 +77,39 @@ In RFC 7807 format (like all other errors):
 }
 ```
 
+A rejection is logged as the warning `rate_limit.exceeded` with `scope` set to `default`, `login` or `registration`.
+
+## Configuration
+
+`Settings.rate_limit` (`config/settings.py`). A rate is the string `<N>/<second|minute|hour|day>` with `N >= 1`; anything else fails at startup. The settings are read on every request.
+
+| Setting | Env | Default |
+|---------|-----|---------|
+| `enabled` | `RATE_LIMIT__ENABLED` | `true` |
+| `default` | `RATE_LIMIT__DEFAULT` | `100/minute` |
+| `login` | `RATE_LIMIT__LOGIN` | `5/minute` |
+| `registration` | `RATE_LIMIT__REGISTRATION` | `3/hour` |
+
+For example `RATE_LIMIT__LOGIN=10/minute`. With `RATE_LIMIT__ENABLED=false` neither the middleware nor the dependencies touch Redis and no headers are added.
+
+## When Redis is down
+
+The two parts behave differently, on purpose:
+
+- **The global limit fails open.** The middleware catches `RedisError`, logs the warning `rate_limit.unavailable` (with `error`), and passes the request through with no `X-RateLimit-*` headers. A Redis outage should not take the whole API down.
+- **Login and registration fail closed.** The dependency does not catch the error; the global `RedisError` handler returns 503. If an outage lifted the limit, it would also open the door to brute-forcing logins and to the argon2 cost of unlimited attempts (see [Security](security.md)).
+
+The Redis client has a 1 second socket and connect timeout. While failing open, a hung (not refused) Redis adds up to that second to every `/api/` request.
+
+## Limits of the design
+
+- The global limit is keyed by IP only, not by user. Users behind one NAT share a budget, and a client with many addresses gets many budgets.
+- IPv6 clients are keyed by `/64`. Hosts that share a `/64` share a budget, and a client with several `/64` networks gets one budget for each.
+- Login is limited by IP only. There is no per-email limit, so guessing one account's password from many addresses is not caught by this limiter.
+- Single Redis node only (see Keys).
+
 ## Tests
 
-- **Unit**: `RateLimitBackend` is replaced with a deterministic in-memory one, and edge cases are checked (window boundary, exceeding the limit)
-- **Integration**: testcontainers with a real Redis
-
-## Alternative: keep the ready-made library option open
-
-The `RateLimitBackend` + middleware architecture allows swapping the implementation without changing routers. If the custom one turns out to be overkill for a specific use case, switch to `slowapi` through an adapter.
-
-## ATTENTION: distributed deployment
-
-Rate limiting on Redis works correctly for multi-pod deployments (shared counter). The in-memory backend is **for dev only**. In production without Redis, each pod counts separately, so the effective limit is multiplied by the number of pods.
+- `tests/core/test_rate_limit.py` runs `hit` against a real Redis (testcontainers): the limit, rejected hits not counted, the weight of the previous window, `Retry-After` in each branch, `Reset`, the key expiry, a fresh limit after an idle window and 30 concurrent hits letting exactly `limit` through.
+- `tests/test_rate_limit.py` goes through HTTP with small rates and the clock (`rate_limit._now`) pinned mid-window: the global limit per IP and its problem+json, health endpoints not limited, clients limited independently, IPv6 clients keyed by `/64`, the login and registration limits, Redis down (public reads pass, registration returns 503) and the disabled limiter.
+- `tests/conftest.py` sets `RATE_LIMIT__ENABLED=false` so other tests are not limited; rate limit tests switch it on with `monkeypatch`. The middleware resolves Redis through `app.dependency_overrides`, so tests can swap the client the same way they do for any dependency.

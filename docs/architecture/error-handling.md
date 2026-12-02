@@ -1,8 +1,8 @@
 # Error Handling
 
-> Status: partially implemented
+> Status: implemented
 >
-> Implemented: the exception hierarchy, RFC 7807 handlers and database error mapping below. Planned: `RateLimitedError`, added with rate limiting.
+> Exists today: the exception hierarchy (including `RateLimitedError`, 429), RFC 7807 handlers and database error mapping below.
 
 ## Principles
 
@@ -52,6 +52,11 @@ class ConflictError(AppError):
 class ValidationFailedError(AppError):
     status_code = 422
     title = "Validation Error"
+
+
+class RateLimitedError(AppError):
+    status_code = 429
+    title = "Too Many Requests"
 
 
 class ServiceUnavailableError(AppError):

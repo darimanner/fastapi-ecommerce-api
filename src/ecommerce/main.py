@@ -9,6 +9,7 @@ from ecommerce.core.db.sessions import engine
 from ecommerce.core.exceptions.handlers import register_exception_handlers
 from ecommerce.core.observability.logging import setup_logging
 from ecommerce.core.observability.middleware import request_context
+from ecommerce.core.rate_limit import RateLimitMiddleware
 from ecommerce.core.redis import redis_client
 from ecommerce.modules.auth import router as auth
 from ecommerce.modules.brands import router as brands
@@ -28,6 +29,8 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
 def create_app() -> FastAPI:
     setup_logging(settings.logger.level, debug=settings.logger.debug)
     app = FastAPI(title=settings.app.name, lifespan=lifespan)
+    # Added first, so request_context stays outermost and 429s carry a request id.
+    app.add_middleware(RateLimitMiddleware)
     app.middleware("http")(request_context)
     register_exception_handlers(app)
     app.include_router(health.router)

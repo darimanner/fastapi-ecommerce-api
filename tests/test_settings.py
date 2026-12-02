@@ -1,9 +1,10 @@
 from datetime import timedelta
 from pathlib import Path
 
+from pydantic import ValidationError
 import pytest
 
-from ecommerce.config.settings import load_settings
+from ecommerce.config.settings import Rate, RateLimitSettings, load_settings
 
 
 @pytest.mark.parametrize(
@@ -45,6 +46,40 @@ def test_missing_auth_secret_exits_with_variable_name(
 
     with pytest.raises(SystemExit, match="AUTH__SECRET_KEY: Field required"):
         load_settings()
+
+
+@pytest.mark.parametrize(
+    ("value", "rate"),
+    [
+        ("5/minute", Rate(5, 60)),
+        ("3/hour", Rate(3, 3600)),
+        ("1/second", Rate(1, 1)),
+        ("2/day", Rate(2, 86400)),
+    ],
+)
+def test_rate_parses_from_string(value: str, rate: Rate) -> None:
+    assert RateLimitSettings.model_validate({"login": value}).login == rate
+
+
+@pytest.mark.parametrize("value", ["0/minute", "5/week", "five/minute", "5", "-1/hour"])
+def test_rate_rejects_invalid_string(value: str) -> None:
+    with pytest.raises(ValidationError):
+        RateLimitSettings.model_validate({"login": value})
+
+
+def test_rate_limit_defaults() -> None:
+    rate_limit = RateLimitSettings()
+
+    assert rate_limit.enabled is True
+    assert rate_limit.default == Rate(100, 60)
+    assert rate_limit.login == Rate(5, 60)
+    assert rate_limit.registration == Rate(3, 3600)
+
+
+def test_rate_limit_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RATE_LIMIT__LOGIN", "10/minute")
+
+    assert load_settings().rate_limit.login == Rate(10, 60)
 
 
 def test_auth_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
