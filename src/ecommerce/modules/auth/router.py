@@ -4,6 +4,7 @@ from fastapi import APIRouter, Cookie, Depends, Response, status
 
 from ecommerce.config.settings import settings
 from ecommerce.core.exceptions.base import UnauthorizedError
+from ecommerce.core.rate_limit import RateLimit
 from ecommerce.core.redis import RedisClient
 from ecommerce.core.security.tokens import Token
 from ecommerce.modules.auth.deps import CurrentUser
@@ -56,12 +57,17 @@ async def me(service: Service, principal: CurrentUser) -> User:
     return await service.get_user(principal.id)
 
 
-@router.post("/register", response_model=UserRead, status_code=status.HTTP_201_CREATED)
+@router.post(
+    "/register",
+    response_model=UserRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(RateLimit("registration"))],
+)
 async def register(service: Service, payload: RegisterRequest) -> User:
     return await service.register(payload)
 
 
-@router.post("/login")
+@router.post("/login", dependencies=[Depends(RateLimit("login"))])
 async def login(
     service: Service, payload: LoginRequest, response: Response
 ) -> TokenResponse:

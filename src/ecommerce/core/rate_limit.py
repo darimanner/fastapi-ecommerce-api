@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 import math
 import time
+from typing import Literal
 
 from fastapi import Request
 from redis.asyncio import Redis
@@ -12,7 +13,7 @@ from ecommerce.config.settings import Rate, settings
 from ecommerce.core.exceptions.base import RateLimitedError
 from ecommerce.core.exceptions.handlers import problem
 from ecommerce.core.observability.logging import log
-from ecommerce.core.redis import get_redis
+from ecommerce.core.redis import RedisClient, get_redis
 
 # Read, check and increment in one script so concurrent requests cannot overshoot the
 # limit. Rejected hits are not counted.
@@ -87,6 +88,31 @@ def _headers(result: RateLimitResult) -> dict[str, str]:
     if not result.allowed:
         headers["Retry-After"] = str(result.retry_after)
     return headers
+
+
+class RateLimit:
+    """Route dependency with its own stricter limit, on top of the global one."""
+
+    def __init__(self, scope: Literal["login", "registration"]) -> None:
+        self.scope = scope
+
+    async def __call__(self, request: Request, redis: RedisClient) -> None:
+        if not settings.rate_limit.enabled:
+            return
+        rate: Rate = getattr(settings.rate_limit, self.scope)
+        # Unlike the middleware, no fail-open: Redis errors become a 503, so an outage
+        # cannot be used to brute-force logins.
+        result = await hit(
+            redis,
+            f"rate_limit:{self.scope}:{_client_ip(request.scope)}",
+            rate,
+            time.time(),
+        )
+        # The middleware puts this result in the headers instead of the global one.
+        request.state.rate_limit = result
+        if not result.allowed:
+            log.warning("rate_limit.exceeded", scope=self.scope)
+            raise _exceeded(rate)
 
 
 class RateLimitMiddleware:

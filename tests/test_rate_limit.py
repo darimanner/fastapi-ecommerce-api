@@ -8,6 +8,8 @@ from ecommerce.core.redis import get_redis
 from ecommerce.main import app
 
 BRANDS = "/api/v1/brands"
+REGISTER = "/api/v1/auth/register"
+LOGIN = "/api/v1/auth/login"
 
 
 @pytest.fixture
@@ -64,7 +66,38 @@ async def test_clients_are_limited_independently(
         assert (await other.get(BRANDS)).status_code == 200
 
 
-async def test_redis_down_lets_public_reads_through(
+async def test_login_has_its_own_limit(
+    client: AsyncClient, limits: pytest.MonkeyPatch
+) -> None:
+    limits.setattr(settings.rate_limit, "default", Rate(100, 60))
+    limits.setattr(settings.rate_limit, "login", Rate(2, 60))
+    credentials = {"email": "ann@example.com", "password": "wrong password"}
+
+    responses = [await client.post(LOGIN, json=credentials) for _ in range(3)]
+
+    # Failed attempts count, which is the point of the limit.
+    assert [r.status_code for r in responses] == [401, 401, 429]
+    assert responses[0].headers["X-RateLimit-Limit"] == "2"
+    assert responses[1].headers["X-RateLimit-Remaining"] == "0"
+    assert int(responses[2].headers["Retry-After"]) >= 1
+    assert responses[2].json()["detail"] == "Rate limit exceeded: 2 per 60 seconds"
+
+
+async def test_registration_has_its_own_limit(
+    client: AsyncClient, limits: pytest.MonkeyPatch
+) -> None:
+    limits.setattr(settings.rate_limit, "registration", Rate(1, 3600))
+    payload = {"email": "ann@example.com", "password": "correct horse"}
+
+    first = await client.post(REGISTER, json=payload)
+    second = await client.post(REGISTER, json=payload)
+
+    assert first.status_code == 201
+    assert second.status_code == 429
+    assert second.json()["detail"] == "Rate limit exceeded: 1 per 3600 seconds"
+
+
+async def test_redis_down_lets_public_reads_through_and_fails_registration(
     client: AsyncClient, limits: pytest.MonkeyPatch
 ) -> None:
     broken = Redis.from_url("redis://127.0.0.1:1/0", socket_connect_timeout=0.2)
@@ -72,11 +105,15 @@ async def test_redis_down_lets_public_reads_through(
 
     with structlog.testing.capture_logs() as logs:
         read = await client.get(BRANDS)
+    register = await client.post(
+        REGISTER, json={"email": "ann@example.com", "password": "correct horse"}
+    )
     await broken.aclose()
 
     assert read.status_code == 200
     assert "X-RateLimit-Limit" not in read.headers
     assert any(entry["event"] == "rate_limit.unavailable" for entry in logs)
+    assert register.status_code == 503
 
 
 async def test_disabled_limiter_adds_no_headers(client: AsyncClient) -> None:
