@@ -24,7 +24,7 @@ Decided with it:
 - About 150 lines that this project owns, with the headers, the error body and the failure modes it wants. No new dependency.
 - One Redis round trip per limit, and no race at the limit because the check and the increment are one script.
 - Memory is two integers per client and scope, which expire after two windows.
-- A client cannot get a double burst at a window boundary, as with a fixed window.
+- The burst at a window boundary, which a fixed window allows up to twice the limit, is far smaller.
 
 **Negative:**
 
@@ -42,6 +42,6 @@ Decided with it:
 
 ## Alternatives Considered
 
-1. **`slowapi`** - the usual choice for FastAPI, but it is decorator-based and needs a `request` parameter in every endpoint, and its headers and error body would need adapting to the project's problem+json. Rejected: it would not remove much code, and it would not give control over the failure modes.
-2. **`fastapi-limiter`** - Redis-backed with a dependency API, but it was close to unmaintained when this was decided, and the fail-open versus fail-closed split and the header values are not ours to control. Rejected.
+1. **`slowapi`** - a ready-made limiter for FastAPI. Rejected: the 429 body and the headers would have to be adapted to the project's problem+json, and the fail-open versus fail-closed split between the global limit and the auth limits is behavior this project needs to own and test.
+2. **`fastapi-limiter`** - a Redis-backed limiter with a dependency API. Rejected for the same design reason: no control over the failure mode split or the problem+json body without wrapping it.
 3. **Another algorithm.** A *fixed window* is one counter and the simplest, but allows twice the limit across a boundary. A *sliding log* (a sorted set per client) is exact, but stores every request and costs more memory and time per check. The sliding window counter keeps the memory of the first and removes most of the burst problem. Rejected both.

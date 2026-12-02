@@ -15,7 +15,7 @@ Work in progress. The v1 scope:
 - Checkout (done): `POST /api/v1/orders` turns the cart into an order and reserves stock in one transaction with a conditional update, so the last unit is sold once; orders are listed with keyset pages and are visible only to their owner
 - Order status changes (done): a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
 - Reservation expiry (done): a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
-- Rate limiting with a sliding window in Redis
+- Rate limiting (done): a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
 - Observability: structured logs, traces and metrics with OpenTelemetry, Prometheus, Tempo, Loki and Grafana
 
 ## Stack

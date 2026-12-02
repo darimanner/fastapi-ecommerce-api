@@ -11,7 +11,7 @@ The choice of a custom limiter over a library is in [ADR-0009](../adr/0009-custo
 Two parts in one module, both counting through the same function, `hit(redis, key_prefix, rate, now)`:
 
 - `RateLimitMiddleware` (ASGI, registered in `create_app()`) applies the `default` limit to every request whose path starts with `/api/`. `/health/*`, `/docs` and `/openapi.json` are not limited.
-- `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /auth/login` and `POST /auth/register`. They apply a stricter limit on top of the global one.
+- `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. They apply a stricter limit on top of the global one.
 
 The middleware is added before `request_context`, so `request_context` stays outermost and a 429 is logged with a request id.
 
@@ -47,7 +47,7 @@ The key uses `scope["client"][0]`, or `unknown` when the server gives no client 
 
 ## Response headers
 
-Every response from a limited request carries:
+A response to a limited request carries these headers, except when Redis is down and the global limit fails open (no headers), and except an unhandled 500, which is rendered outside the middleware:
 
 | Header | Meaning |
 |--------|---------|

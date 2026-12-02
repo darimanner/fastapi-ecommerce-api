@@ -29,7 +29,7 @@ Run exactly one scheduler replica (a Deployment with `replicas: 1`): every insta
 
 ## Client IP behind a proxy
 
-The [rate limiter](rate-limiting.md) keys on the client address that uvicorn puts in the ASGI scope. Behind a load balancer or ingress that address is the proxy's, so every client would share one limit. uvicorn rewrites it from `X-Forwarded-For` when `--proxy-headers` is on (its default), but only for requests that come from an address in `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Set `FORWARDED_ALLOW_IPS` to the proxy's address or network. `*` trusts every peer: use it only when nothing but the proxy can reach the container, because otherwise a client can send its own `X-Forwarded-For` and pick its own rate limit key. The application does not read the header itself.
+The [rate limiter](rate-limiting.md) keys on the client address that uvicorn puts in the ASGI scope. Behind a load balancer or ingress that address is the proxy's, so every client would share one limit. uvicorn rewrites it from `X-Forwarded-For` when `--proxy-headers` is on (its default), but only for requests that come from an address in `FORWARDED_ALLOW_IPS` (default `127.0.0.1,::1`). Set `FORWARDED_ALLOW_IPS` to the proxy's address or network. `*` trusts every peer: use it only when nothing but the proxy can reach the container, because otherwise a client can send its own `X-Forwarded-For` and pick its own rate limit key. The application does not read the header itself.
 
 ## Docker Compose
 
