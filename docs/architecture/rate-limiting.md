@@ -104,7 +104,8 @@ The Redis client has a 1 second socket and connect timeout. While failing open, 
 ## Limits of the design
 
 - The global limit is keyed by IP only, not by user. Users behind one NAT share a budget, and a client with many addresses gets many budgets.
-- IPv6 clients are keyed by `/64`. Hosts that share a `/64` share a budget, and a client with several `/64` networks gets one budget for each.- Login is limited by IP only. There is no per-email limit, so guessing one account's password from many addresses is not caught by this limiter.
+- IPv6 clients are keyed by `/64`. Hosts that share a `/64` share a budget, and a client with several `/64` networks gets one budget for each.
+- Login is limited by IP only. There is no per-email limit, so guessing one account's password from many addresses is not caught by this limiter.
 - Single Redis node only (see Keys).
 
 ## Tests
