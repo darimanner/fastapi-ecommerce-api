@@ -66,6 +66,25 @@ async def test_clients_are_limited_independently(
         assert (await other.get(BRANDS)).status_code == 200
 
 
+async def test_ipv6_clients_share_a_budget_per_64_network(
+    client: AsyncClient, limits: pytest.MonkeyPatch
+) -> None:
+    limits.setattr(settings.rate_limit, "default", Rate(1, 60))
+
+    async def status_from(ip: str) -> int:
+        transport = ASGITransport(app=app, client=(ip, 123))
+        async with AsyncClient(transport=transport, base_url="https://test") as other:
+            return (await other.get(BRANDS)).status_code
+
+    assert await status_from("2001:db8:0:1::1") == 200
+    assert await status_from("2001:db8:0:1:ffff::2") == 429
+    assert await status_from("2001:db8:0:2::1") == 200
+    # Dual-stack sockets report IPv4 clients as mapped addresses: not one shared /64.
+    assert await status_from("::ffff:10.0.0.7") == 200
+    assert await status_from("::ffff:10.0.0.8") == 200
+    assert await status_from("::ffff:10.0.0.7") == 429
+
+
 async def test_login_has_its_own_limit(
     client: AsyncClient, limits: pytest.MonkeyPatch
 ) -> None:

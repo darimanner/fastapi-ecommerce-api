@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import ipaddress
 import math
 import time
 from typing import Literal
@@ -70,7 +71,19 @@ def _client_ip(scope: Scope) -> str:
     # Behind a proxy uvicorn rewrites the client (--proxy-headers); never parse
     # X-Forwarded-For here, it is client-controlled.
     client = scope.get("client")
-    return client[0] if client else "unknown"
+    host: str = client[0] if client else "unknown"
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return host
+    if isinstance(address, ipaddress.IPv6Address):
+        # A dual-stack socket reports IPv4 clients as ::ffff:a.b.c.d, which would all
+        # collapse into one /64.
+        if address.ipv4_mapped:
+            return str(address.ipv4_mapped)
+        # A client controls its whole /64, so a full address would give it 2^64 budgets.
+        return str(ipaddress.ip_network(f"{host}/64", strict=False))
+    return host
 
 
 def _exceeded(rate: Rate) -> RateLimitedError:

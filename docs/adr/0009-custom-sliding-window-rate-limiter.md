@@ -14,7 +14,7 @@ A single module, `core/rate_limit.py`: an ASGI middleware for the global limit a
 Decided with it:
 
 - Redis down: the global limit fails open (the request passes, `rate_limit.unavailable` is logged), login and registration fail closed (503 through the existing `RedisError` handler).
-- The global limit is keyed by client IP only, taken from the ASGI scope; behind a proxy uvicorn's `--proxy-headers` provides it. The limiter never reads `X-Forwarded-For`.
+- The global limit is keyed by client IP only, taken from the ASGI scope; behind a proxy uvicorn's `--proxy-headers` provides it. The limiter never reads `X-Forwarded-For`. An IPv6 client is keyed by its `/64` network, since one client usually controls the whole `/64`.
 - Login is limited by IP only. There is no per-email limit.
 
 ## Consequences
@@ -32,7 +32,7 @@ Decided with it:
 - Rejected requests are not counted. A client that keeps hammering does not extend its lockout, but it also costs a Redis call each time.
 - A request rejected by a route limit has already used one unit of the global budget, because the global check runs first.
 - Failing open means a Redis outage removes the global limit. If Redis hangs rather than refuses, every request waits up to the client's 1 second socket timeout before it passes.
-- IP-only keys: clients behind one NAT share a budget, and a client with many addresses gets many. Without a per-email login limit, distributed guessing against one account is not caught. Both are accepted for now; a per-email limit would need a policy for locking out a victim by guessing their address.
+- IP-only keys: clients behind one NAT share a budget (so do IPv6 hosts in one `/64`), and a client with many addresses or many `/64` networks gets many. Without a per-email login limit, distributed guessing against one account is not caught. Both are accepted for now; a per-email limit would need a policy for locking out a victim by guessing their address.
 - The keys have no hash tag, so the script reads keys in different slots. It works on one Redis node and would fail on Redis Cluster.
 
 **Neutral:**

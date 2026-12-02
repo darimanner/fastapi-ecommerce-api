@@ -43,7 +43,7 @@ rate_limit:{scope}:{client_ip}:{window_index}      window_index = int(now // win
 
 ### Client IP
 
-The key uses `scope["client"][0]`, or `unknown` when the server gives no client address. The limiter never parses `X-Forwarded-For` itself, because the header is client-controlled. Behind a proxy, uvicorn rewrites the client address; see [Deployment](deployment.md#client-ip-behind-a-proxy).
+The key uses `scope["client"][0]`, or `unknown` when the server gives no client address. An IPv6 address is replaced by its `/64` network (`2001:db8:0:1::/64`), because one client usually controls a whole `/64` and a full-address key would hand it 2^64 budgets and inflate the key count. An IPv4-mapped IPv6 address (`::ffff:1.2.3.4`, as a dual-stack socket reports IPv4 clients) is keyed by the IPv4 address. IPv4 addresses are used as they are, and so is any value that does not parse as an IP address. The limiter never parses `X-Forwarded-For` itself, because the header is client-controlled. Behind a proxy, uvicorn rewrites the client address; see [Deployment](deployment.md#client-ip-behind-a-proxy).
 
 ## Response headers
 
@@ -104,7 +104,7 @@ The Redis client has a 1 second socket and connect timeout. While failing open, 
 ## Limits of the design
 
 - The global limit is keyed by IP only, not by user. Users behind one NAT share a budget, and a client with many addresses gets many budgets.
-- Login is limited by IP only. There is no per-email limit, so guessing one account's password from many addresses is not caught by this limiter.
+- IPv6 clients are keyed by `/64`. Hosts that share a `/64` share a budget, and a client with several `/64` networks gets one budget for each.- Login is limited by IP only. There is no per-email limit, so guessing one account's password from many addresses is not caught by this limiter.
 - Single Redis node only (see Keys).
 
 ## Tests
