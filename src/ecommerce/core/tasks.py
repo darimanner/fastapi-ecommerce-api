@@ -7,7 +7,8 @@ from ecommerce.core.db.sessions import engine
 from ecommerce.core.observability.logging import setup_logging
 
 # Only the worker and scheduler processes import this; the API never starts a broker.
-broker = RedisStreamBroker(url=str(settings.redis.url))
+# maxlen: taskiq-redis only XACKs and never deletes entries, so the stream would grow.
+broker = RedisStreamBroker(url=str(settings.redis.url), maxlen=1000)
 scheduler = TaskiqScheduler(broker, sources=[LabelScheduleSource(broker)])
 
 

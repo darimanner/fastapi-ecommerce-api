@@ -96,7 +96,7 @@ async def test_sweep_continues_after_a_database_error_on_one_order(
     assert await status_of(db_session, broken) == OrderStatus.PENDING
     assert await status_of(db_session, healthy) == OrderStatus.CANCELLED
     failed = [entry for entry in logs if entry["event"] == "orders.expire_failed"]
-    assert [entry["order_id"] for entry in failed] == [broken]
+    assert [entry["order_id"] for entry in failed] == [str(broken)]
     assert "deadlock detected" in failed[0]["error"]
     expired = [entry for entry in logs if entry["event"] == "orders.expired"]
     assert [entry["count"] for entry in expired] == [1]

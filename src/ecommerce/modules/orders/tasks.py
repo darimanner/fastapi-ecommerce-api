@@ -18,6 +18,6 @@ async def expire_orders() -> None:
         try:
             expired += await service.expire(order_id)
         except DBAPIError as exc:
-            log.warning("orders.expire_failed", order_id=order_id, error=str(exc))
+            log.warning("orders.expire_failed", order_id=str(order_id), error=str(exc))
     if expired:
         log.info("orders.expired", count=expired)
