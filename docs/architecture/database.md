@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation (the status changes are planned). Planned: the soft delete, audit and versioned mixins.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation and the status changes. Planned: the soft delete, audit and versioned mixins.
 
 ## Base & Naming Convention
 
@@ -46,7 +46,7 @@ A line holds no price: the cart reads the variant's current price and stock on e
 
 ## Order Tables
 
-- `orders`: `user_id` references `users` with no cascade, so a user with orders cannot be deleted and the history is kept. `status` is `String(20)` with `CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled'))`; only `pending` is written today, the transitions are planned. `total` is `BIGINT` with `CHECK (total >= 0)`, `currency` comes from `ORDERS__CURRENCY` (default `USD`), `expires_at` is `now + ORDERS__RESERVATION_TTL` (default 15 minutes; nothing expires orders yet, that is planned). The index `(user_id, id)` serves the per-user keyset list, newest first.
+- `orders`: `user_id` references `users` with no cascade, so a user with orders cannot be deleted and the history is kept. `status` is `String(20)` with `CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled'))`; new orders are `pending` and the transitions are described below. `total` is `BIGINT` with `CHECK (total >= 0)`, `currency` comes from `ORDERS__CURRENCY` (default `USD`), `expires_at` is `now + ORDERS__RESERVATION_TTL` (default 15 minutes; nothing expires orders yet, so a pending order past `expires_at` keeps its stock until it is cancelled; the expiry sweep is planned). The index `(user_id, id)` serves the per-user keyset list, newest first.
 - `order_items`: `order_id` is `ON DELETE CASCADE`, `variant_id` is `ON DELETE RESTRICT` (both indexed; the `variant_id` index serves the restriction check), `CHECK (quantity > 0)`. `sku`, `product_name` and `unit_price` are snapshots taken at checkout, so the order survives later catalog edits. Options are not snapshotted.
 
 A variant that was ever ordered cannot be deleted: the delete is a 409, and deleting its product is a 409 too, because the cascade to its variants hits the restriction. Deactivate the product instead.
@@ -54,6 +54,14 @@ A variant that was ever ordered cannot be deleted: the delete is a 409, and dele
 `OrderService.checkout` (`POST /api/v1/orders`, no body, 201 with the order and its items) runs in one Unit of Work. It locks the cart row, then the cart lines (`FOR UPDATE OF cart_items`), the same order as add-to-cart. It then reserves each line with `UPDATE product_variants SET stock = stock - :q WHERE id = :id AND stock >= :q`, in variant id order, inserts the order and its items and empties the cart. An empty cart is a 409 "Cart is empty"; a line whose product is inactive or whose stock is short is a 409 "Some items are unavailable" with every failing variant id in `unavailable`. Both are raised before the commit, so nothing stays reserved and the cart is unchanged. Price and `is_active` are read without locking variants or products, so an admin edit in the same millisecond can race with a checkout; this is accepted. The reasoning and the rejected alternatives are in [ADR-0007](../adr/0007-stock-reservation-conditional-update.md).
 
 `GET /api/v1/orders` lists the caller's orders with keyset pages, newest first; `GET /api/v1/orders/{id}` returns one with its items, and another user's order is a 404.
+
+### Order status changes
+
+The allowed changes are the `TRANSITIONS` map in `modules/orders/models.py`: `pending -> paid -> shipped -> delivered`, plus `pending -> cancelled` and `paid -> cancelled`; `delivered` and `cancelled` are final. A customer can only cancel their own pending order (`POST /api/v1/orders/{id}/cancel`); another user's order is a 404. An admin makes any listed change with `PATCH /api/v1/admin/orders/{id}` and `{"status": "<target>"}`, and lists or reads any order with `GET /api/v1/admin/orders?status=` (keyset pages, newest first) and `GET /api/v1/admin/orders/{id}`. Payments do not exist yet: an admin marks an order paid.
+
+An illegal change is a 409 "Cannot change status from <current> to <target>" with `current_status` in the problem body. There is no read-then-check: each change is one compare-and-set `UPDATE orders SET status = :target WHERE id = :id AND status IN (<allowed sources>) RETURNING id`, so racing changes (a cancel against mark paid, two cancels, the future expiry sweep) have exactly one winner, and the loser gets the 409. The update also takes the row lock, so the orders row is locked first. A cancel from `pending` or `paid` then gives the stock back in the same transaction, one `UPDATE product_variants SET stock = stock + :q` per item in variant id order, the same order checkout reserves in, so a cancel and a checkout cannot deadlock; two cancels restock once, because only the winner restocks.
+
+Not built yet: the reservation expiry sweep. A pending order past `expires_at` is not cancelled automatically.
 
 ## Mixins
 

@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Exists today: pytest-asyncio, httpx `AsyncClient`, testcontainers PostgreSQL, schema built by Alembic migrations plus `alembic check`, per-test transaction rollback, `make test` (`pytest --cov`, 85% gate), and CI via `.github/workflows/ci.yml`. Module tests live in `tests/modules/` and go through HTTP; the `client` fixture swaps both `get_db` and `get_uow` for sessions on the test transaction. The category tree rules have SQL in them, so they are tested against Postgres, including a race of two concurrent moves on real commits. Checkout is tested the same way: ten parallel checkouts for the last unit, a double checkout by one user and a checkout racing an add-to-cart. Planned: `FakeUnitOfWork` unit tests for services whose rules need no SQL (orders), polyfactory factories.
+> Exists today: pytest-asyncio, httpx `AsyncClient`, testcontainers PostgreSQL, schema built by Alembic migrations plus `alembic check`, per-test transaction rollback, `make test` (`pytest --cov`, 85% gate), and CI via `.github/workflows/ci.yml`. Module tests live in `tests/modules/` and go through HTTP; the `client` fixture swaps both `get_db` and `get_uow` for sessions on the test transaction. The category tree rules have SQL in them, so they are tested against Postgres, including a race of two concurrent moves on real commits. Checkout is tested the same way: ten parallel checkouts for the last unit, a double checkout by one user and a checkout racing an add-to-cart. Status changes are tested on real commits too: a cancel racing mark paid has one winner, and two cancels restock once. Planned: `FakeUnitOfWork` unit tests for services whose rules need no SQL, polyfactory factories.
 
 ## Structure
 
@@ -35,21 +35,13 @@ A pyramid:
 
 ### Unit
 
-Planned, for services whose rules need no SQL (the order state machine):
+Planned, for services whose rules need no SQL:
 
 - Services are tested with `FakeUnitOfWork` and `FakeRepository` (in-memory dict)
 - No real DB, no FastAPI
 - They cover business rules and edge cases
 - Uniqueness and references are not unit-tested: the database constraints own them, so they are tested through HTTP against Postgres
-
-```python
-async def test_paid_order_cannot_go_back_to_pending(fake_uow: FakeUnitOfWork) -> None:
-    order = await fake_uow.orders.add(an_order(status=OrderStatus.PAID))
-    service = OrderService(fake_uow)
-
-    with pytest.raises(IllegalTransitionError):
-        await service.transition(order.id, OrderStatus.PENDING)
-```
+- The order status rules are not in this group either: they are a SQL compare-and-set, so they are tested through HTTP and on real commits against Postgres (`tests/modules/test_orders.py`, `tests/modules/test_orders_concurrency.py`)
 
 ### Integration
 
@@ -97,7 +89,7 @@ async def client(app: FastAPI, db_session: AsyncSession) -> AsyncIterator[AsyncC
 Optional:
 
 - `schemathesis`: fuzz testing based on the OpenAPI schema; catches mismatches between the documentation and actual behavior
-- `hypothesis`: property-based tests for critical services (for example, Order state machine invariants)
+- `hypothesis`: property-based tests for critical services (for example, invariants of the order `TRANSITIONS` graph)
 
 ## Test Data
 

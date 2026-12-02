@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Implemented: the generic repository, the Unit of Work, `CRUDService`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (orders: checkout and the customer read routes; the status changes are planned). Planned: domain events published from services.
+> Implemented: the generic repository, the Unit of Work, `CRUDService`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (orders: checkout, the customer read and cancel routes, and the admin list, read and status change routes). Planned: domain events published from services.
 
 ## Request flow
 
