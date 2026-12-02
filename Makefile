@@ -1,4 +1,4 @@
-.PHONY: install up down migrate revision admin run test check
+.PHONY: install up down migrate revision admin run worker scheduler test check
 
 install:
 	uv sync
@@ -21,6 +21,13 @@ admin:
 
 run:
 	uv run fastapi dev src/ecommerce/main.py
+
+worker:
+	uv run taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks
+
+# Run exactly one: every instance would publish each task.
+scheduler:
+	uv run taskiq scheduler ecommerce.core.tasks:scheduler ecommerce.modules.orders.tasks
 
 test:
 	uv run pytest --cov
