@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, and the admin list, read and status change routes). The rest of the tree is the target layout.
+Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). The rest of the tree is the target layout.
 
 The approach is a **modular monolith**: each domain lives in its own folder and is self-contained. This improves cohesion, makes it easier to extract a module into a separate service later, and keeps feature work local.
 
@@ -35,6 +35,7 @@ src/ecommerce/
 │   │   └── base.py           # DomainEvent base
 │   ├── redis.py              # Redis client, get_redis dependency
 │   ├── counts.py             # VersionedCounts: cached totals invalidated by INCR
+│   ├── tasks.py              # Taskiq broker, scheduler, worker startup/shutdown
 │   ├── cache/
 │   │   ├── backend.py        # AbstractCache Protocol
 │   │   └── redis.py          # RedisCache
@@ -91,6 +92,7 @@ modules/{name}/
 ├── repository.py    # Concrete repository on top of SQLAlchemyRepository
 ├── models.py        # SQLAlchemy ORM model(s) of this module
 ├── schemas.py       # Pydantic DTOs: Create, Update, Read
+├── tasks.py         # Taskiq tasks (entrypoint like the router); see orders
 ├── deps.py          # Module-level DI: get_service, get_repo
 ├── exceptions.py    # Module-specific exceptions (inherit core AppError)
 └── events.py        # Domain events of this module

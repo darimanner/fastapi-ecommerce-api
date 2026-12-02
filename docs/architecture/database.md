@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation and the status changes. Planned: the soft delete, audit and versioned mixins.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Planned: the soft delete, audit and versioned mixins.
 
 ## Base & Naming Convention
 
@@ -46,7 +46,7 @@ A line holds no price: the cart reads the variant's current price and stock on e
 
 ## Order Tables
 
-- `orders`: `user_id` references `users` with no cascade, so a user with orders cannot be deleted and the history is kept. `status` is `String(20)` with `CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled'))`; new orders are `pending` and the transitions are described below. `total` is `BIGINT` with `CHECK (total >= 0)`, `currency` comes from `ORDERS__CURRENCY` (default `USD`), `expires_at` is `now + ORDERS__RESERVATION_TTL` (default 15 minutes; nothing expires orders yet, so a pending order past `expires_at` keeps its stock until it is cancelled; the expiry sweep is planned). The index `(user_id, id)` serves the per-user keyset list, newest first.
+- `orders`: `user_id` references `users` with no cascade, so a user with orders cannot be deleted and the history is kept. `status` is `String(20)` with `CHECK (status IN ('pending', 'paid', 'shipped', 'delivered', 'cancelled'))`; new orders are `pending` and the transitions are described below. `total` is `BIGINT` with `CHECK (total >= 0)`, `currency` comes from `ORDERS__CURRENCY` (default `USD`), `expires_at` is `now + ORDERS__RESERVATION_TTL` (default 15 minutes; a pending order past `expires_at` is cancelled by the expiry sweep, see [Reservation expiry](#reservation-expiry)). The index `(user_id, id)` serves the per-user keyset list, newest first. The partial index on `(expires_at) WHERE status = 'pending'` serves the sweep and holds only the pending orders.
 - `order_items`: `order_id` is `ON DELETE CASCADE`, `variant_id` is `ON DELETE RESTRICT` (both indexed; the `variant_id` index serves the restriction check), `CHECK (quantity > 0)`. `sku`, `product_name` and `unit_price` are snapshots taken at checkout, so the order survives later catalog edits. Options are not snapshotted.
 
 A variant that was ever ordered cannot be deleted: the delete is a 409, and deleting its product is a 409 too, because the cascade to its variants hits the restriction. Deactivate the product instead.
@@ -59,9 +59,15 @@ A variant that was ever ordered cannot be deleted: the delete is a 409, and dele
 
 The allowed changes are the `TRANSITIONS` map in `modules/orders/models.py`: `pending -> paid -> shipped -> delivered`, plus `pending -> cancelled` and `paid -> cancelled`; `delivered` and `cancelled` are final. A customer can only cancel their own pending order (`POST /api/v1/orders/{id}/cancel`); another user's order is a 404. An admin makes any listed change with `PATCH /api/v1/admin/orders/{id}` and `{"status": "<target>"}`, and lists or reads any order with `GET /api/v1/admin/orders?status=` (keyset pages, newest first) and `GET /api/v1/admin/orders/{id}`. Payments do not exist yet: an admin marks an order paid.
 
-An illegal change is a 409 "Cannot change status from <current> to <target>" with `current_status` in the problem body. There is no read-then-check: each change is one compare-and-set `UPDATE orders SET status = :target WHERE id = :id AND status IN (<allowed sources>) RETURNING id`, so racing changes (a cancel against mark paid, two cancels, the future expiry sweep) have exactly one winner, and the loser gets the 409. The update also takes the row lock, so the orders row is locked first. A cancel from `pending` or `paid` then gives the stock back in the same transaction, one `UPDATE product_variants SET stock = stock + :q` per item in variant id order, the same order checkout reserves in, so a cancel and a checkout cannot deadlock; two cancels restock once, because only the winner restocks.
+An illegal change is a 409 "Cannot change status from <current> to <target>" with `current_status` in the problem body. There is no read-then-check: each change is one compare-and-set `UPDATE orders SET status = :target WHERE id = :id AND status IN (<allowed sources>) RETURNING id`, so racing changes (a cancel against mark paid, two cancels, the expiry sweep) have exactly one winner, and the loser gets the 409. The update also takes the row lock, so the orders row is locked first. A cancel from `pending` or `paid` then gives the stock back in the same transaction, one `UPDATE product_variants SET stock = stock + :q` per item in variant id order, the same order checkout reserves in, so a cancel and a checkout cannot deadlock; two cancels restock once, because only the winner restocks.
 
-Not built yet: the reservation expiry sweep. A pending order past `expires_at` is not cancelled automatically.
+### Reservation expiry
+
+A Taskiq task sweeps once a minute ([Caching & Background Tasks](caching-and-tasks.md#reservation-expiry-sweep), [ADR-0008](../adr/0008-reservation-expiry-periodic-sweep.md)):
+
+- Overdue query: `SELECT id FROM orders WHERE status = 'pending' AND expires_at < :now ORDER BY expires_at LIMIT :limit`, with `:now` passed in from Python (`datetime.now(UTC)`) and `:limit` = `EXPIRE_BATCH` (500). The partial index above covers it.
+- One transaction per order: the same compare-and-set `pending -> cancelled` as a customer cancel, then the restock only if it won, then commit. The lock order is the same as a customer cancel, so the sweep cannot deadlock against checkout, and a database error on one order does not roll back the others.
+- Racing a mark paid or a customer cancel on the same order, exactly one wins. If the sweep wins, the order is `cancelled` and the stock is back (once); if mark paid wins, the order stays `paid` and the stock stays reserved. The timing is not exact: an overdue order stays `pending`, and may be marked paid, until the next run, up to a minute after `expires_at`.
 
 ## Mixins
 

@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis, `make up`, `make down`, `make migrate`, `make run`, and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make check`, `make test`, docker build).
+> Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis, `make up`, `make down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make check`, `make test`, docker build).
 
 ## Dockerfile
 
@@ -15,13 +15,24 @@ See [`Dockerfile`](../../Dockerfile). Principles:
 - **Health check** without curl: a `python -c` probe of `/health/live`
 - **No migrations on startup**: see [Migrations in CI/CD](#migrations-in-cicd)
 
+## Background worker and scheduler
+
+The worker and the scheduler run the **same image** as the API with a different command, and need the same settings (database, Redis):
+
+| Process | Command | Count |
+|---------|---------|-------|
+| API | `uvicorn ecommerce.main:app` (the image `CMD`) | many |
+| Worker | `taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks` | one or more |
+| Scheduler | `taskiq scheduler ecommerce.core.tasks:scheduler ecommerce.modules.orders.tasks` | exactly one |
+
+Run exactly one scheduler replica (a Deployment with `replicas: 1`): every instance publishes every task. The sweep survives a duplicate (the status CAS makes the second expiry a no-op), but it is wasted work, and a future non-idempotent task would run twice. If the scheduler is down, nothing is lost: the next run after it restarts picks up the overdue orders. The image `HEALTHCHECK` probes the API's `/health/live`, so a worker or scheduler container must override or disable it. Locally, `make worker` and `make scheduler`; see [Caching & Background Tasks](caching-and-tasks.md#running-it).
+
 ## Docker Compose
 
-[`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL only; the target stack adds:
+[`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL and Redis; the target stack adds:
 
 | Service | Purpose |
 |---------|---------|
-| `redis` | cache, rate limiting, Taskiq broker |
 | `otel-collector` | receives OTLP traces and logs from the app |
 | `tempo` | traces |
 | `loki` | logs |
@@ -97,4 +108,4 @@ See [Security -> Secrets Management](security.md#secrets-management).
 - The app is stateless: scale horizontally by adding pods
 - Sticky sessions are not needed (stateless JWT)
 - DB: vertical scale + read replicas (via an `engine` with two URLs and read/write routing)
-- Background workers: a separate deployment, scaled by queue depth
+- Background workers: a separate deployment, scaled by queue depth; the scheduler is a separate deployment pinned to one replica

@@ -33,6 +33,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0005 - Variant options as JSONB](0005-variant-options-jsonb.md)
 - [0006 - Stateless access tokens with rotating refresh tokens](0006-stateless-access-rotating-refresh.md)
 - [0007 - Stock reservation with a conditional UPDATE under a cart lock](0007-stock-reservation-conditional-update.md)
+- [0008 - Reservation expiry as a periodic sweep](0008-reservation-expiry-periodic-sweep.md)
 
 ## Candidates
 
