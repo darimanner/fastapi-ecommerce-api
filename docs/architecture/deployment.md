@@ -27,6 +27,10 @@ The worker and the scheduler run the **same image** as the API with a different 
 
 Run exactly one scheduler replica (a Deployment with `replicas: 1`): every instance publishes every task. The sweep survives a duplicate (the status CAS makes the second expiry a no-op), but it is wasted work, and a future non-idempotent task would run twice. If the scheduler is down, nothing is lost: the next run after it restarts picks up the overdue orders. The image `HEALTHCHECK` probes the API's `/health/live`, so a worker or scheduler container must override or disable it. Locally, `make worker` and `make scheduler`; see [Caching & Background Tasks](caching-and-tasks.md#running-it).
 
+## Client IP behind a proxy
+
+The [rate limiter](rate-limiting.md) keys on the client address that uvicorn puts in the ASGI scope. Behind a load balancer or ingress that address is the proxy's, so every client would share one limit. uvicorn rewrites it from `X-Forwarded-For` when `--proxy-headers` is on (its default), but only for requests that come from an address in `FORWARDED_ALLOW_IPS` (default `127.0.0.1`). Set `FORWARDED_ALLOW_IPS` to the proxy's address or network. `*` trusts every peer: use it only when nothing but the proxy can reach the container, because otherwise a client can send its own `X-Forwarded-For` and pick its own rate limit key. The application does not read the header itself.
+
 ## Docker Compose
 
 [`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL and Redis; the target stack adds:

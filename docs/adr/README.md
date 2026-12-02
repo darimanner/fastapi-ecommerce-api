@@ -34,12 +34,12 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0006 - Stateless access tokens with rotating refresh tokens](0006-stateless-access-rotating-refresh.md)
 - [0007 - Stock reservation with a conditional UPDATE under a cart lock](0007-stock-reservation-conditional-update.md)
 - [0008 - Reservation expiry as a periodic sweep](0008-reservation-expiry-periodic-sweep.md)
+- [0009 - A custom sliding window rate limiter on Redis](0009-custom-sliding-window-rate-limiter.md)
 
 ## Candidates
 
 Decisions worth recording as they are made:
 
-- Custom rate limiting middleware instead of slowapi
 - In-process domain events with a migration path to a broker
 - Modular monolith (modules by domain, not global layers)
 - Argon2id for password hashing (instead of bcrypt)
