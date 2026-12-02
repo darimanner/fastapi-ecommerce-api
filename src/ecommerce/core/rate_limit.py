@@ -140,7 +140,10 @@ class RateLimitMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (
             scope["type"] != "http"
-            or not scope["path"].startswith("/api/")
+            # Under a root_path (proxy prefix) scope["path"] still carries the prefix.
+            or not scope["path"]
+            .removeprefix(scope.get("root_path", ""))
+            .startswith("/api/")
             or not settings.rate_limit.enabled
         ):
             await self.app(scope, receive, send)

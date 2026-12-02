@@ -69,6 +69,19 @@ async def test_clients_are_limited_independently(
         assert (await other.get(BRANDS)).status_code == 200
 
 
+async def test_api_prefix_is_matched_under_a_root_path(
+    client: AsyncClient, limits: pytest.MonkeyPatch
+) -> None:
+    limits.setattr(settings.rate_limit, "default", Rate(1, 60))
+    transport = ASGITransport(app=app, root_path="/shop")
+    async with AsyncClient(transport=transport, base_url="https://test") as prefixed:
+        first = await prefixed.get(f"/shop{BRANDS}")
+        second = await prefixed.get(f"/shop{BRANDS}")
+
+    assert first.headers["X-RateLimit-Limit"] == "1"
+    assert second.status_code == 429
+
+
 async def test_ipv6_clients_share_a_budget_per_64_network(
     client: AsyncClient, limits: pytest.MonkeyPatch
 ) -> None:
