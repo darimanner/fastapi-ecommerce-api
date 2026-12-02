@@ -39,6 +39,11 @@ class ValidationFailedError(AppError):
     title = "Validation Error"
 
 
+class RateLimitedError(AppError):
+    status_code = 429
+    title = "Too Many Requests"
+
+
 class ServiceUnavailableError(AppError):
     status_code = 503
     title = "Service Unavailable"

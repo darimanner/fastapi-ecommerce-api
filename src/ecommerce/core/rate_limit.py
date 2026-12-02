@@ -1,9 +1,18 @@
 from dataclasses import dataclass
 import math
+import time
 
+from fastapi import Request
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from ecommerce.config.settings import Rate
+from ecommerce.config.settings import Rate, settings
+from ecommerce.core.exceptions.base import RateLimitedError
+from ecommerce.core.exceptions.handlers import problem
+from ecommerce.core.observability.logging import log
+from ecommerce.core.redis import get_redis
 
 # Read, check and increment in one script so concurrent requests cannot overshoot the
 # limit. Rejected hits are not counted.
@@ -54,3 +63,75 @@ async def hit(redis: Redis, key_prefix: str, rate: Rate, now: float) -> RateLimi
         # `wait` is where count == limit, which is still rejected: go one past it.
         retry_after=max(1, math.floor(wait) + 1),
     )
+
+
+def _client_ip(scope: Scope) -> str:
+    # Behind a proxy uvicorn rewrites the client (--proxy-headers); never parse
+    # X-Forwarded-For here, it is client-controlled.
+    client = scope.get("client")
+    return client[0] if client else "unknown"
+
+
+def _exceeded(rate: Rate) -> RateLimitedError:
+    return RateLimitedError(
+        f"Rate limit exceeded: {rate.limit} per {rate.window} seconds"
+    )
+
+
+def _headers(result: RateLimitResult) -> dict[str, str]:
+    headers = {
+        "X-RateLimit-Limit": str(result.limit),
+        "X-RateLimit-Remaining": str(result.remaining),
+        "X-RateLimit-Reset": str(result.reset),
+    }
+    if not result.allowed:
+        headers["Retry-After"] = str(result.retry_after)
+    return headers
+
+
+class RateLimitMiddleware:
+    """Per-IP limit on every /api/ request; a route's own limit replaces its headers."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if (
+            scope["type"] != "http"
+            or not scope["path"].startswith("/api/")
+            or not settings.rate_limit.enabled
+        ):
+            await self.app(scope, receive, send)
+            return
+        rate = settings.rate_limit.default
+        try:
+            # Resolved by hand to honor dependency_overrides, which tests rely on.
+            redis = scope["app"].dependency_overrides.get(get_redis, get_redis)()
+            result = await hit(
+                redis, f"rate_limit:default:{_client_ip(scope)}", rate, time.time()
+            )
+        except RedisError as exc:
+            # Fail open: a Redis outage must not take the whole API down.
+            log.warning("rate_limit.unavailable", error=str(exc))
+            await self.app(scope, receive, send)
+            return
+
+        if not result.allowed:
+            log.warning("rate_limit.exceeded", scope="default")
+            error = _exceeded(rate)
+            response = problem(
+                Request(scope), error.status_code, error.title, error.detail
+            )
+            response.headers.update(_headers(result))
+            await response(scope, receive, send)
+            return
+
+        scope.setdefault("state", {})
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                final = scope["state"].get("rate_limit", result)
+                MutableHeaders(scope=message).update(_headers(final))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
