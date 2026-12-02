@@ -13,6 +13,7 @@ from sqlalchemy import (
     delete,
     func,
     insert,
+    literal_column,
     select,
     table,
     update,
@@ -54,7 +55,7 @@ class CartLine(NamedTuple):
     is_active: bool
 
 
-class OrderRepository(SQLAlchemyRepository[Order]):
+class OrderRepository(SQLAlchemyRepository[Order]):  # noqa: PLR0904  one method per query
     model = Order
 
     async def lock_cart(self, user_id: UUID) -> tuple[UUID | None, list[CartLine]]:
@@ -167,6 +168,17 @@ class OrderRepository(SQLAlchemyRepository[Order]):
                 .where(variants.c.id == variant_id)
                 .values(stock=variants.c.stock + quantity, updated_at=func.now())
             )
+
+    async def list_overdue(self, now: datetime, limit: int) -> list[UUID]:
+        stmt = (
+            select(Order.id)
+            # A literal, not a bind parameter: a generic prepared plan cannot prove the
+            # parameter implies the partial index predicate, so it would skip the index.
+            .where(Order.status == literal_column("'pending'"), Order.expires_at < now)
+            .order_by(Order.expires_at)
+            .limit(limit)
+        )
+        return list(await self.session.scalars(stmt))
 
     # Items are loaded, and populate_existing refreshes an order that a Core status
     # update changed behind the identity map.

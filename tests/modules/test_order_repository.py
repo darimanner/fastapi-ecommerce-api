@@ -2,7 +2,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid7
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,7 @@ from ecommerce.modules.auth.models import User
 from ecommerce.modules.brands.models import Brand
 from ecommerce.modules.cart.models import Cart, CartItem
 from ecommerce.modules.categories.models import Category
-from ecommerce.modules.orders.models import TRANSITIONS, OrderStatus
+from ecommerce.modules.orders.models import TRANSITIONS, Order, OrderStatus
 from ecommerce.modules.orders.repository import CartLine, OrderRepository
 from ecommerce.modules.products.models import Product, ProductVariant
 
@@ -297,6 +297,34 @@ async def test_restock_returns_every_item_quantity(db_session: AsyncSession) -> 
 
     assert await _stock(db_session, first.id) == 13
     assert await _stock(db_session, second.id) == 6
+
+
+async def test_list_overdue_returns_pending_orders_past_expiry_oldest_first(
+    db_session: AsyncSession,
+) -> None:
+    repo = OrderRepository(db_session)
+    now = datetime.now(UTC)
+    # (hours until expiry, status): only the two pending, negative ones qualify.
+    cases = [
+        (-1, OrderStatus.PENDING),
+        (-3, OrderStatus.PENDING),
+        (1, OrderStatus.PENDING),
+        (-2, OrderStatus.PAID),
+        (-2, OrderStatus.CANCELLED),
+    ]
+    ids: list[UUID] = []
+    for hours, status in cases:
+        order_id, _, _ = await _placed(db_session)
+        await db_session.execute(
+            update(Order)
+            .where(Order.id == order_id)
+            .values(status=status, expires_at=now + timedelta(hours=hours))
+        )
+        ids.append(order_id)
+    newer_overdue, older_overdue = ids[0], ids[1]
+
+    assert await repo.list_overdue(now, 10) == [older_overdue, newer_overdue]
+    assert await repo.list_overdue(now, 1) == [older_overdue]
 
 
 async def test_get_detail_loads_items_and_fresh_status(db_session: AsyncSession) -> None:

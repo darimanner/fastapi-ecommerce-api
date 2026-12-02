@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Protocol
 from uuid import UUID
@@ -9,6 +10,8 @@ from ecommerce.interfaces.repository import Slice
 from ecommerce.interfaces.unit_of_work import UnitOfWork
 from ecommerce.modules.orders.models import TRANSITIONS, Order, OrderStatus
 from ecommerce.modules.orders.repository import OrderRepository
+
+EXPIRE_BATCH = 500
 
 
 class OrderUnitOfWork(UnitOfWork, Protocol):
@@ -78,6 +81,21 @@ class OrderService:
 
     async def change_status(self, order_id: UUID, target: OrderStatus) -> Order:
         return await self._change_status(order_id, target)
+
+    async def overdue(self, now: datetime, limit: int = EXPIRE_BATCH) -> Sequence[UUID]:
+        async with self._uow as uow:
+            return await uow.orders.list_overdue(now, limit)
+
+    async def expire(self, order_id: UUID) -> bool:
+        """Cancels a still-pending order and restocks it; False when it lost the race."""
+        async with self._uow as uow:
+            cancelled = await uow.orders.change_status(
+                order_id, OrderStatus.CANCELLED, {OrderStatus.PENDING}
+            )
+            if cancelled:
+                await uow.orders.restock(order_id)
+                await uow.commit()
+            return cancelled
 
     async def _change_status(
         self, order_id: UUID, target: OrderStatus, user_id: UUID | None = None

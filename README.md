@@ -14,7 +14,7 @@ Work in progress. The v1 scope:
 - Cart (done): one cart per customer with a soft stock check; lines show the current price and an `available` flag
 - Checkout (done): `POST /api/v1/orders` turns the cart into an order and reserves stock in one transaction with a conditional update, so the last unit is sold once; orders are listed with keyset pages and are visible only to their owner
 - Order status changes (done): a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
-- Automatic expiry of unpaid reservations: planned
+- Reservation expiry (done): a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
 - Rate limiting with a sliding window in Redis
 - Observability: structured logs, traces and metrics with OpenTelemetry, Prometheus, Tempo, Loki and Grafana
 
@@ -24,7 +24,7 @@ Work in progress. The v1 scope:
 | --- | --- |
 | API | FastAPI, Pydantic v2; Typer (management CLI) |
 | Database | PostgreSQL, SQLAlchemy 2 (async, asyncpg), Alembic |
-| Background jobs and cache | Redis (count cache, refresh tokens); Taskiq (planned) |
+| Background jobs and cache | Redis (count cache, refresh tokens, Taskiq broker); Taskiq (worker and scheduler) |
 | Observability | structlog; OpenTelemetry, Prometheus, Grafana (planned) |
 | Tooling | uv, ruff, mypy (strict), pytest, testcontainers, Docker |
 
@@ -62,6 +62,8 @@ make admin email=admin@example.com
 | `make revision m="..."` | `alembic revision --autogenerate`: new migration from model changes |
 | `make admin email=...` | `python -m ecommerce.cli create-admin`: creates a user with the admin role |
 | `make run` | `fastapi dev`: dev server with reload on http://127.0.0.1:8000 |
+| `make worker` | `taskiq worker`: runs the background tasks (the expiry sweep); needs Redis |
+| `make scheduler` | `taskiq scheduler`: fires the sweep every minute; run exactly one |
 | `make test` | `pytest --cov`: tests on throwaway PostgreSQL and Redis containers, fails below 85% coverage |
 | `make check` | `pre-commit run --all-files`: ruff, mypy, lock check, file hygiene |
 

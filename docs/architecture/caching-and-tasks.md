@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: Redis (`core/redis.py`) and the count cache (`core/counts.py`). Planned: the `CacheBackend` abstraction, entity caching and background tasks.
+Implemented: Redis (`core/redis.py`), the count cache (`core/counts.py`) and background tasks (`core/tasks.py`, the reservation expiry sweep in `modules/orders/tasks.py`). Planned: the `CacheBackend` abstraction, entity caching, HTTP caching and tasks that send email or webhooks.
 
 ## Count cache
 
@@ -86,39 +86,43 @@ For GET endpoints: ETag + `Cache-Control`. A middleware computes a hash of the r
 
 ## Background Tasks
 
-### Taskiq: the recommendation for 2026
+### Broker, worker and scheduler
 
-`Celery` is synchronous at its roots, with async bolted on. **Taskiq** is async-native (the same broker + worker + result backend model), with no legacy.
+`Celery` is synchronous at its roots, with async bolted on. **Taskiq** is async-native, with no legacy. `core/tasks.py` holds the generic parts:
 
-```python
-# core/tasks/broker.py
-broker = AioPikaBroker(settings.broker.url).with_result_backend(
-    RedisAsyncResultBackend(settings.redis.url)
-)
+- `broker`: a `RedisStreamBroker` on `settings.redis.url` (acknowledged delivery). There is no result backend: no task returns a value anyone reads.
+- `scheduler`: a `TaskiqScheduler` with a `LabelScheduleSource`, so a task carries its own schedule in its `schedule` label.
+- `WORKER_STARTUP` sets up logging the way `main.py` does; `WORKER_SHUTDOWN` disposes the database engine.
 
+The tasks themselves live in the modules (`modules/orders/tasks.py`) and are entrypoints like routers: they build the service from `get_uow()` and call it. The API process never imports `core/tasks.py`, so it never starts a broker.
 
-# modules/orders/tasks.py
-@broker.task
-async def send_order_confirmation_email(order_id: UUID) -> None:
-    async with uow_factory() as uow:
-        order = await uow.orders.get(order_id)
-    await email_service.send_confirmation(order)
+### Reservation expiry sweep
 
+`expire_orders` (`modules/orders/tasks.py`) has the schedule label `{"cron": "* * * * *"}`: the scheduler sends it once a minute (the period counts from the scheduler's start, not from the top of the minute). It cancels pending orders whose `expires_at` has passed and returns their stock, using the status compare-and-set of [Order status changes](database.md#order-status-changes):
 
-# usage in a handler
-await send_order_confirmation_email.kiq(order.id)
-```
+1. `OrderService.overdue(now)` lists the ids of orders with `status = 'pending' AND expires_at < :now`, oldest `expires_at` first, at most `EXPIRE_BATCH` (500) per run. `now` is `datetime.now(UTC)`, the clock that set `expires_at` at checkout. The rest wait for the next run. A partial index serves the query (see [Order Tables](database.md#order-tables)).
+2. For each id, `OrderService.expire(id)` runs in its own Unit of Work: the CAS `pending -> cancelled`, then the restock only if this call won, then commit. An order that was paid or cancelled in the meantime loses the CAS and is skipped without an error.
+3. One transaction per order means the same lock order as a customer cancel (the orders row, then that order's items in variant id order), so the sweep cannot deadlock against checkout, and one failing order does not roll back the others. A `DBAPIError` (for example a deadlock) is logged as the `orders.expire_failed` warning with `order_id` and `error`, and the run goes on. The catch is in the task, not in the service.
+4. After the loop the task logs `orders.expired` with `count` when at least one order was cancelled.
+
+What this means for behavior:
+
+- Expiry takes effect when the sweep runs, up to a minute after `expires_at`. Until then the order is still `pending` and its stock is still reserved, so it can still be marked paid; the status CAS picks one winner. If the sweep wins, the admin gets a 409 with `current_status=cancelled`.
+- A lost scheduler message is made up by the next run, which picks up whatever is still overdue. A duplicate message is harmless: the second expiry of an order loses the CAS. See [ADR-0008](../adr/0008-reservation-expiry-periodic-sweep.md).
+- The stream is capped at about 1000 messages. Trimmed or old unacknowledged messages are dropped, and the sweep does not care: the next run picks up whatever is still overdue.
+- If the worker is down while the scheduler runs, the missed minutes queue up and replay as a short burst of no-op runs when it comes back; the CAS makes them harmless.
+- The task logs nothing when there is no work, so an idle worker and a dead one look the same until metrics exist (planned with observability).
 
 ### FastAPI BackgroundTasks vs Taskiq
 
 | | `BackgroundTasks` | Taskiq |
 |--|------------------|--------|
 | Where it runs | in the same process after the response | separate worker |
-| Persistent | no: lost on restart | yes: via the broker |
-| Retry | no | yes |
-| Good for | best-effort logs, lightweight operations | email, webhooks, invoices, reports |
+| Persistent | no: lost on restart | yes, as durable as the broker |
+| Retry | no | yes (middleware, not used here) |
+| Good for | best-effort logs, lightweight operations | scheduled sweeps, email, webhooks, reports |
 
-**Rule**: if the task matters, use Taskiq. If "it's fine without it", use `BackgroundTasks`.
+**Rule**: if the task matters, use Taskiq. If "it's fine without it", use `BackgroundTasks`. Nothing uses `BackgroundTasks` today.
 
 ### Alternatives
 
@@ -126,23 +130,17 @@ await send_order_confirmation_email.kiq(order.id)
 - **Celery**: only if there is legacy code or you need features Taskiq lacks
 - **Dramatiq**: sync-only, not suitable for an async stack
 
-### Running the worker
+### Running it
+
+Redis must be up (`make up`).
 
 ```bash
-uv run taskiq worker ecommerce.core.tasks.broker:broker
+make worker      # taskiq worker ecommerce.core.tasks:broker ecommerce.modules.orders.tasks
+make scheduler   # taskiq scheduler ecommerce.core.tasks:scheduler ecommerce.modules.orders.tasks
 ```
 
-In production: a separate deployment in k8s, one or more pods, scaled by queue depth.
+Run exactly one scheduler: every instance publishes every task, so two schedulers send each sweep twice (harmless for the sweep, wasteful for a task that is not idempotent). Workers scale freely. Both commands take the tasks module as an argument because tasks register on import: a new tasks module must be added to both `make` targets. In production: [Deployment](deployment.md#background-worker-and-scheduler).
 
-### Retry & idempotency
+### Idempotency
 
-Tasks **must be idempotent**: the broker may deliver a message twice. Implementation: check a `processed_at` flag before executing, or use an `Idempotency-Key` in Redis with a TTL.
-
-```python
-@broker.task(retry_on_error=True, max_retries=3, delay=60)
-async def send_email(message_id: UUID) -> None:
-    if await cache.get(f"email_sent:{message_id}"):
-        return  # already sent
-    await email.send(message_id)
-    await cache.set(f"email_sent:{message_id}", b"1", ttl=86400)
-```
+Tasks **must be idempotent**: the broker may deliver a message twice. The sweep gets that from the database (the CAS), with no key or flag of its own, and needs no retry setting: the next run is the retry. A task with a side effect outside the database, such as sending an email, needs its own guard, for example an idempotency key in Redis with a TTL. Such tasks are planned; none exist yet.
