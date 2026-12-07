@@ -3,6 +3,7 @@ from typing import Any
 from uuid import UUID, uuid7
 
 from httpx import AsyncClient, Response
+from prometheus_client import REGISTRY
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -31,6 +32,10 @@ async def checkout(client: AsyncClient) -> Any:
     response = await client.post(ORDERS)
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def counter(name: str) -> float:
+    return REGISTRY.get_sample_value(name) or 0.0
 
 
 async def stock(session: AsyncSession, variant_id: str) -> int | None:
@@ -238,6 +243,37 @@ async def test_inactive_product_is_409_and_untouched(
     assert response.json()["unavailable"] == [shoe["id"]]
     assert await stock(db_session, shoe["id"]) == 5
     assert len((await client.get(CART)).json()["items"]) == 1
+
+
+async def test_checkout_counts_an_order_and_no_failure(
+    client: AsyncClient, shoe: Json, customer: UUID
+) -> None:
+    orders = counter("orders_created_total")
+    failures = counter("stock_reservation_failures_total")
+    await fill(client, shoe["id"])
+
+    await checkout(client)
+
+    assert counter("orders_created_total") == orders + 1
+    assert counter("stock_reservation_failures_total") == failures
+
+
+async def test_rejected_checkout_counts_a_failure_and_no_order(
+    client: AsyncClient, shoe: Json, customer: UUID
+) -> None:
+    await fill(client, shoe["id"])
+    act_as(client, ADMIN, "admin")
+    patched = await client.patch(f"{VARIANTS}/{shoe['id']}", json={"stock": 0})
+    assert patched.status_code == 200, patched.text
+    act_as(client, customer, "customer")
+    orders = counter("orders_created_total")
+    failures = counter("stock_reservation_failures_total")
+
+    response = await client.post(ORDERS)
+
+    assert response.status_code == 409
+    assert counter("orders_created_total") == orders
+    assert counter("stock_reservation_failures_total") == failures + 1
 
 
 async def test_other_customers_order_is_404(

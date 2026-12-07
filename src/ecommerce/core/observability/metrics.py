@@ -24,6 +24,11 @@ HTTP_REQUESTS = Counter(
 HTTP_DURATION = Histogram(
     "http_request_duration_seconds", "HTTP request duration.", ["method", "path"]
 )
+ORDERS_CREATED = Counter("orders_created_total", "Orders placed by checkout.")
+STOCK_RESERVATION_FAILURES = Counter(
+    "stock_reservation_failures_total",
+    "Checkouts rejected because some items were unavailable.",
+)
 # The async engine's pool is a QueuePool subclass; the Pool base type has no checkedout().
 Gauge(
     "db_pool_checked_out", "Database connections currently checked out of the pool."
