@@ -1,11 +1,12 @@
 from collections.abc import Awaitable, Iterator
+from contextlib import contextmanager
 import logging
 import os
 import socket
 import subprocess
 import sys
 from typing import Any, NamedTuple, cast
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid7
 
 from httpx import AsyncClient
@@ -27,12 +28,14 @@ import structlog
 from structlog.typing import EventDict
 from taskiq import TaskiqState
 
+from ecommerce import main
 from ecommerce.config.settings import settings
 from ecommerce.core import tasks as worker
 from ecommerce.core.observability import telemetry
 from ecommerce.core.observability.logging import (
     add_trace_context,
     emit_otel_log,
+    log,
     mask_secrets,
     setup_logging,
 )
@@ -46,6 +49,8 @@ from ecommerce.uow import AppUnitOfWork
 
 BRANDS = "/api/v1/brands"
 REGISTER = "/api/v1/auth/register"
+# (TELEMETRY__ENDPOINT, whether logs are exported)
+ENDPOINTS = [(None, False), (HttpUrl("http://collector:4318"), True)]
 
 # A real process: the global providers can be set once, and a dead collector must be
 # measured through the production wiring (lifespan included).
@@ -270,6 +275,16 @@ def test_emit_exports_a_masked_record_with_the_level_as_severity(
     }
 
 
+def test_password_field_is_masked_in_the_real_chain(
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    log.warning("login.failed", password="hunter2")  # noqa: S106
+
+    (exported,) = logs.get_finished_logs()
+    assert exported.log_record.attributes is not None
+    assert exported.log_record.attributes["password"] == "***"  # noqa: S105
+
+
 def test_emit_inside_a_span_carries_its_trace_id(logs: InMemoryLogRecordExporter) -> None:
     with trace.get_tracer("test").start_as_current_span("work") as span:
         emit_otel_log(None, "info", {"event": "x", "level": "info"})
@@ -409,14 +424,17 @@ def test_exporters_post_to_the_signal_path_with_a_short_timeout(
     }
 
 
+@pytest.mark.parametrize(("endpoint", "exported"), ENDPOINTS)
 async def test_worker_names_its_service_and_shuts_telemetry_down(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, endpoint: HttpUrl | None, exported: bool
 ) -> None:
     started = Mock()
     start = Mock(return_value=started)
+    setup = Mock()
+    monkeypatch.setattr(settings.telemetry, "endpoint", endpoint)
     monkeypatch.setattr(worker, "start_telemetry", start)
     # Reconfiguring logging would leak into the rest of the suite.
-    monkeypatch.setattr(worker, "setup_logging", Mock())
+    monkeypatch.setattr(worker, "setup_logging", setup)
     state = TaskiqState()
 
     # taskiq types event handlers as returning an optional awaitable; these are async.
@@ -425,6 +443,58 @@ async def test_worker_names_its_service_and_shuts_telemetry_down(
 
     start.assert_called_once_with(f"{settings.app.name}-worker")
     started.shutdown.assert_called_once_with()
+    assert setup.call_args.kwargs["export_logs"] is exported
+
+
+class LifespanStubs(NamedTuple):
+    engine: Mock
+    start: Mock
+    telemetry: Mock
+
+
+@pytest.fixture
+def lifespan_stubs(monkeypatch: pytest.MonkeyPatch) -> LifespanStubs:
+    # Keeps the lifespan off the real engine and Redis client.
+    engine = Mock(dispose=AsyncMock())
+    telemetry = Mock()
+    start = Mock(return_value=telemetry)
+    monkeypatch.setattr(main, "engine", engine)
+    monkeypatch.setattr(main, "redis_client", Mock(aclose=AsyncMock()))
+    monkeypatch.setattr(main, "start_telemetry", start)
+    return LifespanStubs(engine, start, telemetry)
+
+
+async def test_lifespan_starts_telemetry_and_shuts_it_down(
+    lifespan_stubs: LifespanStubs,
+) -> None:
+    async with main.lifespan(main.app):
+        lifespan_stubs.start.assert_called_once_with(settings.app.name)
+        lifespan_stubs.telemetry.shutdown.assert_not_called()
+
+    lifespan_stubs.telemetry.shutdown.assert_called_once_with()
+
+
+@contextmanager
+def restoring_logging() -> Iterator[None]:
+    chain = structlog.get_config()["processors"]
+    try:
+        yield
+    finally:
+        structlog.configure(processors=chain)
+        use_logging(export_logs=True)
+
+
+@pytest.mark.usefixtures("exporters")
+@pytest.mark.parametrize(("endpoint", "exported"), ENDPOINTS)
+def test_create_app_exports_logs_only_with_an_endpoint(
+    monkeypatch: pytest.MonkeyPatch, endpoint: HttpUrl | None, exported: bool
+) -> None:
+    monkeypatch.setattr(settings.telemetry, "endpoint", endpoint)
+
+    with restoring_logging():
+        main.create_app()
+
+        assert (emit_otel_log in structlog.get_config()["processors"]) is exported
 
 
 @pytest.fixture(params=["closed port", "blackhole"])
