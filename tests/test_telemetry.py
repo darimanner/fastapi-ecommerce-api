@@ -1,6 +1,7 @@
 from collections.abc import Awaitable, Iterator
 import logging
 import os
+import socket
 import subprocess
 import sys
 from typing import Any, NamedTuple, cast
@@ -51,12 +52,19 @@ REGISTER = "/api/v1/auth/register"
 DEAD_COLLECTOR_SCRIPT = """
 import time
 from fastapi.testclient import TestClient
+from opentelemetry import trace
+from ecommerce.core.observability.logging import log
 from ecommerce.main import app
 
+tracer = trace.get_tracer("burst")
 with TestClient(app) as client:
     assert client.get("/nope").status_code == 404
+    # More than the batch queues hold, so shutdown has a full queue to drain.
+    for n in range(3000):
+        with tracer.start_as_current_span("burst"):
+            log.info("burst", n=n)
     started = time.perf_counter()
-print(time.perf_counter() - started)
+print(f"SHUTDOWN_SECONDS={time.perf_counter() - started}")
 """
 
 
@@ -419,18 +427,40 @@ async def test_worker_names_its_service_and_shuts_telemetry_down(
     started.shutdown.assert_called_once_with()
 
 
-def test_dead_collector_neither_fails_requests_nor_hangs_shutdown() -> None:
-    env = {**os.environ, "TELEMETRY__ENDPOINT": "http://127.0.0.1:1"}
+@pytest.fixture(params=["closed port", "blackhole"])
+def dead_collector(request: pytest.FixtureRequest) -> Iterator[str]:
+    if request.param == "closed port":
+        yield "http://127.0.0.1:1"
+        return
+    # Accepts connections and never answers, like a firewall that drops packets.
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(128)
+        yield f"http://127.0.0.1:{sock.getsockname()[1]}"
+
+
+def test_dead_collector_neither_fails_requests_nor_hangs_shutdown(
+    dead_collector: str,
+) -> None:
+    env = {**os.environ, "TELEMETRY__ENDPOINT": dead_collector}
 
     result = subprocess.run(  # noqa: S603
         [sys.executable, "-c", DEAD_COLLECTOR_SCRIPT],
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=60,
         check=False,
     )
 
     assert result.returncode == 0, result.stderr
-    # The last line is the timing; the lines before it are JSON logs.
-    assert float(result.stdout.splitlines()[-1]) < 10
+    # An export was attempted, so the exporters really are wired to the endpoint.
+    assert "Failed to export spans batch" in result.stdout
+    assert "Failed to export logs batch" in result.stdout
+    (timing,) = [
+        line
+        for line in result.stdout.splitlines()
+        if line.startswith("SHUTDOWN_SECONDS=")
+    ]
+    # One 2 s batch per signal; a 10 s timeout or an unbounded queue is above this.
+    assert float(timing.removeprefix("SHUTDOWN_SECONDS=")) < 6

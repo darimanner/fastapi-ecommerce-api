@@ -17,6 +17,8 @@ from ecommerce.core.db.sessions import engine
 
 # The exporter default is 10 s: a dead collector would stall shutdown that long.
 EXPORT_TIMEOUT = 2
+# Shutdown drains the queue at one export try per 512-record batch, so keep it to one.
+MAX_QUEUE_SIZE = 512
 
 
 @dataclass(frozen=True)
@@ -36,7 +38,10 @@ def otlp_processors(endpoint: str) -> tuple[SpanProcessor, LogRecordProcessor]:
     base = endpoint.rstrip("/")
     spans = OTLPSpanExporter(endpoint=f"{base}/v1/traces", timeout=EXPORT_TIMEOUT)
     records = OTLPLogExporter(endpoint=f"{base}/v1/logs", timeout=EXPORT_TIMEOUT)
-    return BatchSpanProcessor(spans), BatchLogRecordProcessor(records)
+    return (
+        BatchSpanProcessor(spans, max_queue_size=MAX_QUEUE_SIZE),
+        BatchLogRecordProcessor(records, max_queue_size=MAX_QUEUE_SIZE),
+    )
 
 
 def setup_telemetry(
