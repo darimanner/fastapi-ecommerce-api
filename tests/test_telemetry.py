@@ -1,14 +1,20 @@
 from collections.abc import Awaitable, Iterator
+import logging
 import os
 import subprocess
 import sys
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 from unittest.mock import Mock
 from uuid import uuid7
 
 from httpx import AsyncClient
 from opentelemetry import trace
-from opentelemetry.sdk.trace import ReadableSpan
+from opentelemetry.logs import SeverityNumber
+from opentelemetry.sdk.logs.export import (
+    InMemoryLogRecordExporter,
+    SimpleLogRecordProcessor,
+)
+from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import SpanKind
@@ -16,13 +22,21 @@ from pydantic import HttpUrl
 import pytest
 from redis.asyncio import Redis
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+import structlog
+from structlog.typing import EventDict
 from taskiq import TaskiqState
 
 from ecommerce.config.settings import settings
 from ecommerce.core import tasks as worker
 from ecommerce.core.observability import telemetry
+from ecommerce.core.observability.logging import (
+    add_trace_context,
+    emit_otel_log,
+    mask_secrets,
+    setup_logging,
+)
 from ecommerce.core.observability.telemetry import (
-    otlp_span_processor,
+    otlp_processors,
     setup_telemetry,
     start_telemetry,
 )
@@ -46,22 +60,48 @@ print(time.perf_counter() - started)
 """
 
 
-@pytest.fixture(scope="session")
-def span_exporter(engine: AsyncEngine) -> Iterator[InMemorySpanExporter]:
-    # The only place that installs the global providers; the exporter is shared.
-    exporter = InMemorySpanExporter()
-    installed = setup_telemetry(
-        "test-api", SimpleSpanProcessor(exporter), db_engine=engine
+class Exporters(NamedTuple):
+    spans: InMemorySpanExporter
+    logs: InMemoryLogRecordExporter
+
+
+def use_logging(*, export_logs: bool) -> None:
+    # Bound loggers keep the processor list they first saw, so rewrite it in place.
+    chain = structlog.get_config()["processors"]
+    setup_logging(
+        settings.logger.level, debug=settings.logger.debug, export_logs=export_logs
     )
-    yield exporter
+    chain[:] = structlog.get_config()["processors"]
+    structlog.configure(processors=chain)
+
+
+@pytest.fixture(scope="session")
+def exporters(engine: AsyncEngine) -> Iterator[Exporters]:
+    # The only place that installs the global providers; the exporters are shared.
+    spans, logs = InMemorySpanExporter(), InMemoryLogRecordExporter()
+    installed = setup_telemetry(
+        "test-api",
+        SimpleSpanProcessor(spans),
+        SimpleLogRecordProcessor(logs),
+        db_engine=engine,
+    )
+    use_logging(export_logs=True)
+    yield Exporters(spans, logs)
+    use_logging(export_logs=False)
     installed.shutdown()
 
 
 @pytest.fixture
-def spans(span_exporter: InMemorySpanExporter) -> InMemorySpanExporter:
+def spans(exporters: Exporters) -> InMemorySpanExporter:
     # Request it after `client`: building the client runs traced SQL of its own.
-    span_exporter.clear()
-    return span_exporter
+    exporters.spans.clear()
+    return exporters.spans
+
+
+@pytest.fixture
+def logs(exporters: Exporters) -> InMemoryLogRecordExporter:
+    exporters.logs.clear()
+    return exporters.logs
 
 
 def server_span(spans: InMemorySpanExporter) -> ReadableSpan:
@@ -118,16 +158,173 @@ async def test_probes_and_scrapes_are_not_traced(
 
 
 @pytest.mark.parametrize(("password", "status"), [("short", 422), ("correct horse", 201)])
-async def test_password_never_reaches_a_span(
-    client: AsyncClient, spans: InMemorySpanExporter, password: str, status: int
+async def test_password_never_reaches_a_span_or_a_log(
+    client: AsyncClient,
+    spans: InMemorySpanExporter,
+    logs: InMemoryLogRecordExporter,
+    password: str,
+    status: int,
 ) -> None:
     body = {"email": f"{uuid7()}@example.com", "password": password}
 
     assert (await client.post(REGISTER, json=body)).status_code == status
 
-    finished = spans.get_finished_spans()
-    assert finished
-    assert password not in "".join(span.to_json() for span in finished)
+    assert spans.get_finished_spans()
+    assert logs.get_finished_logs()
+    exported = [s.to_json() for s in spans.get_finished_spans()]
+    exported += [r.to_json() for r in logs.get_finished_logs()]
+    assert password not in "".join(exported)
+
+
+async def test_request_completed_log_joins_the_request_span(
+    client: AsyncClient, spans: InMemorySpanExporter, logs: InMemoryLogRecordExporter
+) -> None:
+    seen: list[EventDict] = []
+
+    def capture(_: object, __: str, event_dict: EventDict) -> EventDict:
+        seen.append(dict(event_dict))
+        return event_dict
+
+    chain = structlog.get_config()["processors"]
+    chain.insert(chain.index(add_trace_context) + 1, capture)
+    try:
+        response = await client.get(BRANDS)
+    finally:
+        chain.remove(capture)
+
+    server = server_span(spans)
+    assert server.context is not None
+    assert server.attributes is not None
+    request_id = response.headers["X-Request-ID"]
+    assert server.attributes["request_id"] == request_id
+    (completed,) = [e for e in seen if e["event"] == "request.completed"]
+    assert completed["trace_id"] == format(server.context.trace_id, "032x")
+    assert completed["span_id"] == format(server.context.span_id, "016x")
+    (exported,) = [
+        r.log_record
+        for r in logs.get_finished_logs()
+        if r.log_record.body == "request.completed"
+    ]
+    assert exported.trace_id == server.context.trace_id
+    assert exported.span_id == server.context.span_id
+    assert exported.attributes is not None
+    assert exported.attributes["request_id"] == request_id
+
+
+def test_trace_context_adds_the_current_span_ids_as_hex() -> None:
+    tracer = TracerProvider().get_tracer("test")
+
+    with tracer.start_as_current_span("work") as span:
+        event = add_trace_context(None, "info", {"event": "x"})
+
+    context = span.get_span_context()
+    assert event == {
+        "event": "x",
+        "trace_id": format(context.trace_id, "032x"),
+        "span_id": format(context.span_id, "016x"),
+    }
+
+
+def test_trace_context_adds_nothing_without_a_span() -> None:
+    assert add_trace_context(None, "info", {"event": "x"}) == {"event": "x"}
+
+
+def test_emit_exports_a_masked_record_with_the_level_as_severity(
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    event = mask_secrets(
+        None,
+        "warning",
+        {
+            "event": "login.failed",
+            "level": "warning",
+            "timestamp": "2026-12-08T00:00:00Z",
+            "password": "x",
+            "user_id": "u",
+            "payload": {"a": 1},
+            "attempts": 3,
+            "_record": object(),
+        },
+    )
+
+    assert emit_otel_log(None, "warning", event) is event
+
+    (exported,) = logs.get_finished_logs()
+    record = exported.log_record
+    assert record.body == "login.failed"
+    assert record.severity_number == SeverityNumber.WARN
+    assert record.severity_text == "WARNING"
+    assert record.attributes == {
+        "password": "***",
+        "user_id": "u",
+        "payload": "{'a': 1}",
+        "attempts": 3,
+    }
+
+
+def test_emit_inside_a_span_carries_its_trace_id(logs: InMemoryLogRecordExporter) -> None:
+    with trace.get_tracer("test").start_as_current_span("work") as span:
+        emit_otel_log(None, "info", {"event": "x", "level": "info"})
+
+    (exported,) = logs.get_finished_logs()
+    context = span.get_span_context()
+    assert exported.log_record.trace_id == context.trace_id
+    assert exported.log_record.span_id == context.span_id
+
+
+@pytest.mark.parametrize("as_tuple", [False, True], ids=["instance", "exc_info tuple"])
+def test_emit_passes_the_exception(
+    logs: InMemoryLogRecordExporter, as_tuple: bool
+) -> None:
+    try:
+        raise ValueError("boom")
+    except ValueError as exc:
+        exc_info = sys.exc_info() if as_tuple else exc
+        emit_otel_log(
+            None, "error", {"event": "x", "level": "error", "exc_info": exc_info}
+        )
+
+    (exported,) = logs.get_finished_logs()
+    attributes = exported.log_record.attributes
+    assert attributes is not None
+    assert attributes["exception.type"] == "ValueError"
+    assert attributes["exception.message"] == "boom"
+    assert "exc_info" not in attributes
+
+
+def test_stdlib_records_are_exported_too(logs: InMemoryLogRecordExporter) -> None:
+    logging.getLogger("uvicorn.error").warning("worker %s stuck", 7)
+
+    (exported,) = logs.get_finished_logs()
+    assert exported.log_record.body == "worker 7 stuck"
+    assert exported.log_record.severity_number == SeverityNumber.WARN
+
+
+def test_export_failures_of_the_sdk_are_not_exported_again(
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    logging.getLogger("opentelemetry.sdk._shared_internal").warning("Transient error")
+
+    assert logs.get_finished_logs() == ()
+
+
+def test_secrets_are_masked_before_the_export_and_ids_added_after_it(
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    chain = structlog.get_config()["processors"]
+
+    assert chain.index(mask_secrets) < chain.index(emit_otel_log)
+    assert chain.index(emit_otel_log) < chain.index(add_trace_context)
+
+
+def test_logs_are_exported_only_on_request(logs: InMemoryLogRecordExporter) -> None:
+    try:
+        use_logging(export_logs=False)
+        chain = structlog.get_config()["processors"]
+        assert emit_otel_log not in chain
+        assert add_trace_context in chain
+    finally:
+        use_logging(export_logs=True)
 
 
 async def test_redis_commands_are_traced(
@@ -151,7 +348,7 @@ async def test_sweep_runs_in_a_span(
 
 
 def test_start_telemetry_without_an_endpoint_installs_nothing(
-    span_exporter: InMemorySpanExporter, monkeypatch: pytest.MonkeyPatch
+    exporters: Exporters, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings.telemetry, "endpoint", None)
     provider = trace.get_tracer_provider()
@@ -165,29 +362,43 @@ def test_start_telemetry_exports_to_the_configured_endpoint(
 ) -> None:
     calls: list[tuple[object, ...]] = []
     monkeypatch.setattr(settings.telemetry, "endpoint", HttpUrl("http://collector:4318"))
-    monkeypatch.setattr(telemetry, "otlp_span_processor", lambda url: f"processor {url}")
+    monkeypatch.setattr(
+        telemetry, "otlp_processors", lambda url: (f"spans {url}", f"logs {url}")
+    )
     monkeypatch.setattr(telemetry, "setup_telemetry", lambda *args: calls.append(args))
 
     start_telemetry("svc")
 
-    assert calls == [("svc", "processor http://collector:4318/")]
+    assert calls == [
+        ("svc", "spans http://collector:4318/", "logs http://collector:4318/")
+    ]
 
 
-def test_exporter_posts_to_the_signal_path_with_a_short_timeout(
+def test_exporters_post_to_the_signal_path_with_a_short_timeout(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    seen: dict[str, Any] = {}
+    seen: dict[str, dict[str, Any]] = {}
 
-    class Recorder(InMemorySpanExporter):
+    class SpanRecorder(InMemorySpanExporter):
         def __init__(self, **kwargs: Any) -> None:
             super().__init__()
-            seen.update(kwargs)
+            seen["spans"] = kwargs
 
-    monkeypatch.setattr(telemetry, "OTLPSpanExporter", Recorder)
+    class LogRecorder(InMemoryLogRecordExporter):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__()
+            seen["logs"] = kwargs
 
-    otlp_span_processor("http://collector:4318/").shutdown()
+    monkeypatch.setattr(telemetry, "OTLPSpanExporter", SpanRecorder)
+    monkeypatch.setattr(telemetry, "OTLPLogExporter", LogRecorder)
 
-    assert seen == {"endpoint": "http://collector:4318/v1/traces", "timeout": 2}
+    for processor in otlp_processors("http://collector:4318/"):
+        processor.shutdown()
+
+    assert seen == {
+        "spans": {"endpoint": "http://collector:4318/v1/traces", "timeout": 2},
+        "logs": {"endpoint": "http://collector:4318/v1/logs", "timeout": 2},
+    }
 
 
 async def test_worker_names_its_service_and_shuts_telemetry_down(

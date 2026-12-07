@@ -15,7 +15,11 @@ scheduler = TaskiqScheduler(broker, sources=[LabelScheduleSource(broker)])
 
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def on_startup(state: TaskiqState) -> None:
-    setup_logging(settings.logger.level, debug=settings.logger.debug)
+    setup_logging(
+        settings.logger.level,
+        debug=settings.logger.debug,
+        export_logs=settings.telemetry.endpoint is not None,
+    )
     state.telemetry = start_telemetry(f"{settings.app.name}-worker")
 
 

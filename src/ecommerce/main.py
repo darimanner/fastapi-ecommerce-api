@@ -37,7 +37,11 @@ async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
 
 
 def create_app() -> FastAPI:
-    setup_logging(settings.logger.level, debug=settings.logger.debug)
+    setup_logging(
+        settings.logger.level,
+        debug=settings.logger.debug,
+        export_logs=settings.telemetry.endpoint is not None,
+    )
     app = FastAPI(
         title=settings.app.name,
         lifespan=lifespan,

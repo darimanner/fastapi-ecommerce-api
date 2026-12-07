@@ -1,9 +1,12 @@
 from dataclasses import dataclass
 
-from opentelemetry import trace
+from opentelemetry import logs, trace
+from opentelemetry.exporter.otlp.proto.http.log_exporter import OTLPLogExporter
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.instrumentation.redis import RedisInstrumentor
 from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from opentelemetry.sdk.logs import LoggerProvider, LogRecordProcessor
+from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
@@ -19,34 +22,43 @@ EXPORT_TIMEOUT = 2
 @dataclass(frozen=True)
 class Telemetry:
     tracer_provider: TracerProvider
+    logger_provider: LoggerProvider
 
     def shutdown(self) -> None:
-        # Stopping the provider flushes what the batch processors still hold.
+        # Stopping a provider flushes what its batch processor still holds.
         self.tracer_provider.shutdown()
+        self.logger_provider.shutdown()
         SQLAlchemyInstrumentor().uninstrument()
         RedisInstrumentor().uninstrument()
 
 
-def otlp_span_processor(endpoint: str) -> SpanProcessor:
-    url = f"{endpoint.rstrip('/')}/v1/traces"
-    return BatchSpanProcessor(OTLPSpanExporter(endpoint=url, timeout=EXPORT_TIMEOUT))
+def otlp_processors(endpoint: str) -> tuple[SpanProcessor, LogRecordProcessor]:
+    base = endpoint.rstrip("/")
+    spans = OTLPSpanExporter(endpoint=f"{base}/v1/traces", timeout=EXPORT_TIMEOUT)
+    records = OTLPLogExporter(endpoint=f"{base}/v1/logs", timeout=EXPORT_TIMEOUT)
+    return BatchSpanProcessor(spans), BatchLogRecordProcessor(records)
 
 
 def setup_telemetry(
     service_name: str,
     span_processor: SpanProcessor,
+    log_processor: LogRecordProcessor,
     *,
     db_engine: AsyncEngine = engine,
 ) -> Telemetry:
-    """Installs the global tracer provider and instruments the database and Redis."""
-    provider = TracerProvider(resource=Resource({"service.name": service_name}))
-    provider.add_span_processor(span_processor)
-    trace.set_tracer_provider(provider)
+    """Installs the global providers and instruments the database and Redis."""
+    resource = Resource({"service.name": service_name})
+    tracer_provider = TracerProvider(resource=resource)
+    tracer_provider.add_span_processor(span_processor)
+    logger_provider = LoggerProvider(resource=resource)
+    logger_provider.add_log_record_processor(log_processor)
+    trace.set_tracer_provider(tracer_provider)
+    logs.set_logger_provider(logger_provider)
     SQLAlchemyInstrumentor().instrument(
-        engine=db_engine.sync_engine, tracer_provider=provider
+        engine=db_engine.sync_engine, tracer_provider=tracer_provider
     )
-    RedisInstrumentor().instrument(tracer_provider=provider)
-    return Telemetry(provider)
+    RedisInstrumentor().instrument(tracer_provider=tracer_provider)
+    return Telemetry(tracer_provider, logger_provider)
 
 
 def start_telemetry(service_name: str) -> Telemetry | None:
@@ -54,4 +66,4 @@ def start_telemetry(service_name: str) -> Telemetry | None:
     endpoint = settings.telemetry.endpoint
     if endpoint is None:
         return None
-    return setup_telemetry(service_name, otlp_span_processor(str(endpoint)))
+    return setup_telemetry(service_name, *otlp_processors(str(endpoint)))
