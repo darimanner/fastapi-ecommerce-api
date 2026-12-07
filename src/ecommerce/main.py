@@ -8,6 +8,7 @@ from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine
 from ecommerce.core.exceptions.handlers import register_exception_handlers
 from ecommerce.core.observability.logging import setup_logging
+from ecommerce.core.observability.metrics import MetricsMiddleware, metrics_router
 from ecommerce.core.observability.middleware import request_context
 from ecommerce.core.rate_limit import RateLimitMiddleware
 from ecommerce.core.redis import redis_client
@@ -32,8 +33,11 @@ def create_app() -> FastAPI:
     # Added first, so request_context stays outermost and 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)
     app.middleware("http")(request_context)
+    # Added last, so it is outermost and also counts 429s and 500s.
+    app.add_middleware(MetricsMiddleware)
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(metrics_router)
     routers = (
         auth.router,
         auth.users_router,
