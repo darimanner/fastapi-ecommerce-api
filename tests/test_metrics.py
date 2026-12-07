@@ -1,20 +1,32 @@
-from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
 from uuid import uuid7
 
-from httpx import AsyncClient
+from httpx import ASGITransport, AsyncClient
 from prometheus_client import CONTENT_TYPE_LATEST, REGISTRY
 import pytest
+from starlette.types import Message, Receive, Scope, Send
 
 from ecommerce.config.settings import Rate, settings
 from ecommerce.core import rate_limit
-from ecommerce.main import app
+from ecommerce.core.db.sessions import engine
+from ecommerce.core.observability.metrics import MetricsMiddleware
+from ecommerce.main import create_app
 
 BRANDS = "/api/v1/brands"
 BRAND = "/api/v1/brands/{brand_id}"
 
+# A throwaway app, so the ad-hoc route never touches the shared production app.
+app = create_app()
 
-def requests(path: str, status: str) -> float:
-    labels = {"method": "GET", "path": path, "status": status}
+
+@app.get("/test-boom", include_in_schema=False)
+async def boom() -> None:
+    raise RuntimeError("boom")
+
+
+def requests(path: str, status: str, method: str = "GET") -> float:
+    labels = {"method": method, "path": path, "status": status}
     return REGISTRY.get_sample_value("http_requests_total", labels) or 0.0
 
 
@@ -32,14 +44,12 @@ def all_requests() -> float:
     )
 
 
-@pytest.fixture
-def boom() -> Iterator[None]:
-    async def fail() -> None:
-        raise RuntimeError("boom")
+async def receive() -> Message:
+    return {"type": "http.disconnect"}
 
-    app.add_api_route("/test-boom", fail, include_in_schema=False)
-    yield
-    app.router.routes.pop()
+
+async def send(message: Message) -> None:
+    return None
 
 
 async def test_request_is_counted_and_timed(client: AsyncClient) -> None:
@@ -74,6 +84,22 @@ async def test_unknown_paths_share_one_series(client: AsyncClient) -> None:
     assert requests("/nope-123", "404") == requests("/nope-456", "404") == 0
 
 
+async def test_unknown_methods_share_one_series(client: AsyncClient) -> None:
+    count = requests("unmatched", "404", method="other")
+
+    await client.request("FOOBAR", "/nope")
+
+    assert requests("unmatched", "404", method="other") == count + 1
+    assert requests("unmatched", "404", method="FOOBAR") == 0
+    assert (
+        REGISTRY.get_sample_value(
+            "http_request_duration_seconds_count",
+            {"method": "FOOBAR", "path": "unmatched"},
+        )
+        is None
+    )
+
+
 async def test_rate_limited_request_is_counted_under_its_route(
     client: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -89,14 +115,44 @@ async def test_rate_limited_request_is_counted_under_its_route(
     assert requests(BRANDS, "429") == count + 1
 
 
-@pytest.mark.usefixtures("boom")
-async def test_unhandled_error_is_counted_as_500(client: AsyncClient) -> None:
+async def test_unhandled_error_is_counted_as_500() -> None:
     count = requests("/test-boom", "500")
 
-    response = await client.get("/test-boom")
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="https://test"
+    ) as scratch:
+        response = await scratch.get("/test-boom")
 
     assert response.status_code == 500
     assert requests("/test-boom", "500") == count + 1
+
+
+async def test_error_before_a_response_is_counted_as_500_and_reraised() -> None:
+    async def failing(scope: Scope, receive: Receive, send: Send) -> None:
+        raise RuntimeError("boom")
+
+    scope: dict[str, Any] = {"type": "http", "method": "GET", "path": BRANDS, "app": app}
+    count = requests(BRANDS, "500")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await MetricsMiddleware(failing)(scope, receive, send)
+
+    assert requests(BRANDS, "500") == count + 1
+
+
+async def test_non_http_scopes_pass_through_untouched() -> None:
+    calls: list[tuple[Scope, Receive, Send]] = []
+
+    async def inner(scope: Scope, receive: Receive, send: Send) -> None:
+        calls.append((scope, receive, send))
+
+    scope: dict[str, Any] = {"type": "lifespan"}
+    before = all_requests()
+
+    await MetricsMiddleware(inner)(scope, receive, send)
+
+    assert calls == [(scope, receive, send)]
+    assert all_requests() == before
 
 
 async def test_health_and_metrics_are_not_counted(client: AsyncClient) -> None:
@@ -104,6 +160,17 @@ async def test_health_and_metrics_are_not_counted(client: AsyncClient) -> None:
 
     for path in ("/health/live", "/health/ready", "/metrics"):
         assert (await client.get(path)).status_code == 200
+
+    assert all_requests() == before
+
+
+async def test_misses_under_health_and_metrics_are_not_counted(
+    client: AsyncClient,
+) -> None:
+    before = all_requests()
+
+    assert (await client.get("/health/nope")).status_code == 404
+    assert (await client.post("/metrics")).status_code == 405
 
     assert all_requests() == before
 
@@ -119,3 +186,11 @@ async def test_metrics_endpoint_exposes_prometheus_text(client: AsyncClient) -> 
         response.text
     )
     assert "/metrics" not in (await client.get("/openapi.json")).json()["paths"]
+
+
+def test_pool_gauge_reads_the_current_pool(monkeypatch: pytest.MonkeyPatch) -> None:
+    # engine.dispose() swaps in a new pool object; the gauge must not keep the old one.
+    pool = SimpleNamespace(checkedout=lambda: 7)
+    monkeypatch.setattr(engine.sync_engine, "pool", pool)
+
+    assert REGISTRY.get_sample_value("db_pool_checked_out") == 7
