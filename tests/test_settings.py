@@ -17,6 +17,7 @@ from ecommerce.config.settings import Rate, RateLimitSettings, load_settings
         ("AUTH__SECRET_KEY", "x" * 31),
         ("ORDERS__CURRENCY", "usd"),
         ("ORDERS__RESERVATION_TTL", "PT0S"),
+        ("TELEMETRY__ENDPOINT", "localhost:4318"),
     ],
 )
 def test_invalid_env_exits_with_variable_name(
@@ -80,6 +81,21 @@ def test_rate_limit_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RATE_LIMIT__LOGIN", "10/minute")
 
     assert load_settings().rate_limit.login == Rate(10, 60)
+
+
+def test_telemetry_is_off_by_default(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("TELEMETRY__ENDPOINT", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert load_settings().telemetry.endpoint is None
+
+
+def test_telemetry_endpoint_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TELEMETRY__ENDPOINT", "http://localhost:4318")
+
+    assert str(load_settings().telemetry.endpoint) == "http://localhost:4318/"
 
 
 def test_auth_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

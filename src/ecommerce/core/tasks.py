@@ -5,6 +5,7 @@ from taskiq_redis import RedisStreamBroker
 from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine
 from ecommerce.core.observability.logging import setup_logging
+from ecommerce.core.observability.telemetry import start_telemetry
 
 # Only the worker and scheduler processes import this; the API never starts a broker.
 # maxlen: taskiq-redis only XACKs and never deletes entries, so the stream would grow.
@@ -13,10 +14,13 @@ scheduler = TaskiqScheduler(broker, sources=[LabelScheduleSource(broker)])
 
 
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
-async def on_startup(_: TaskiqState) -> None:
+async def on_startup(state: TaskiqState) -> None:
     setup_logging(settings.logger.level, debug=settings.logger.debug)
+    state.telemetry = start_telemetry(f"{settings.app.name}-worker")
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
-async def on_shutdown(_: TaskiqState) -> None:
+async def on_shutdown(state: TaskiqState) -> None:
     await engine.dispose()
+    if state.telemetry:
+        state.telemetry.shutdown()

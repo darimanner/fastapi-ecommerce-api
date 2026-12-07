@@ -5,6 +5,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    HttpUrl,
     PostgresDsn,
     RedisDsn,
     SecretStr,
@@ -21,6 +22,11 @@ class AppSettings(BaseModel):
 class LoggerSettings(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     debug: bool = False
+
+
+class TelemetrySettings(BaseModel):
+    # OTLP/HTTP base URL of the collector; unset turns trace and log export off.
+    endpoint: HttpUrl | None = None
 
 
 class DatabaseSettings(BaseModel):
@@ -82,6 +88,7 @@ class Settings(BaseSettings):
 
     app: AppSettings = AppSettings()
     logger: LoggerSettings = LoggerSettings()
+    telemetry: TelemetrySettings = TelemetrySettings()
     catalog: CatalogSettings = CatalogSettings()
     orders: OrderSettings = OrderSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
