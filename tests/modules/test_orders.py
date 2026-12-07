@@ -258,13 +258,15 @@ async def test_checkout_counts_an_order_and_no_failure(
     assert counter("stock_reservation_failures_total") == failures
 
 
-async def test_rejected_checkout_counts_a_failure_and_no_order(
-    client: AsyncClient, shoe: Json, customer: UUID
+async def test_rejected_checkout_counts_one_failure_and_no_order(
+    client: AsyncClient, shoe: Json, boot: Json, customer: UUID
 ) -> None:
     await fill(client, shoe["id"])
+    await fill(client, boot["id"])
     act_as(client, ADMIN, "admin")
-    patched = await client.patch(f"{VARIANTS}/{shoe['id']}", json={"stock": 0})
-    assert patched.status_code == 200, patched.text
+    for item in (shoe, boot):
+        patched = await client.patch(f"{VARIANTS}/{item['id']}", json={"stock": 0})
+        assert patched.status_code == 200, patched.text
     act_as(client, customer, "customer")
     orders = counter("orders_created_total")
     failures = counter("stock_reservation_failures_total")
@@ -272,6 +274,7 @@ async def test_rejected_checkout_counts_a_failure_and_no_order(
     response = await client.post(ORDERS)
 
     assert response.status_code == 409
+    assert len(response.json()["unavailable"]) == 2
     assert counter("orders_created_total") == orders
     assert counter("stock_reservation_failures_total") == failures + 1
 
