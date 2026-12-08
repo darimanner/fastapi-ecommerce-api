@@ -58,7 +58,7 @@ def create_app() -> FastAPI:
             "exclude": skip_telemetry,
         },
     )
-    # Added first, so request_context stays outermost and 429s carry a request id.
+    # Added before request_context, so 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)
     app.middleware("http")(request_context)
     # Added last, so it is outermost and also counts 429s and 500s.
