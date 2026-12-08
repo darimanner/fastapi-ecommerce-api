@@ -153,13 +153,19 @@ Standard FastAPI middleware configured from `cors_origins` in the application se
 | Local | `.env` (not committed), `.env.example` in the repo |
 | Production | NOT files. Env vars from AWS Secrets Manager / Parameter Store / HashiCorp Vault / SOPS |
 
-Never log secrets: a structlog processor masks the keys `password|secret|token|authorization`.
+Never log secrets: the `mask_secrets` structlog processor replaces the value of any event key that contains `password`, `token`, `secret`, `authorization`, `api_key` or `cookie`, before the stdout line and before the OTLP export. It only looks at event keys: exception messages and stack traces are exported as they are (see [Observability](observability.md#limits-and-known-gaps)).
 
 ## Rate Limiting
 
 > Status: implemented
 
 See [Rate Limiting](rate-limiting.md). A global limit per client IP on `/api/` (100/minute by default), with stricter limits on login (5/minute) and registration (3/hour). Redis down: the global limit fails open, login and registration fail closed with 503.
+
+## Operational Endpoints
+
+> Status: implemented
+
+`/health/live`, `/health/ready` and `/metrics` are outside `/api/`: no authentication and no rate limit. `/metrics` shows route templates, request volume and order counts, so the reverse proxy or ingress must not route it from outside; the scraper reaches it inside the network. See [Deployment](deployment.md#metrics-and-telemetry).
 
 ## Input Validation
 

@@ -5,6 +5,10 @@ from uuid import UUID
 
 from ecommerce.config.settings import settings
 from ecommerce.core.exceptions.base import ConflictError, NotFoundError
+from ecommerce.core.observability.metrics import (
+    ORDERS_CREATED,
+    STOCK_RESERVATION_FAILURES,
+)
 from ecommerce.core.pagination.cursor import CursorParams, decode_id_cursor
 from ecommerce.interfaces.repository import Slice
 from ecommerce.interfaces.unit_of_work import UnitOfWork
@@ -37,6 +41,7 @@ class OrderService:
                 ):
                     unavailable.append(line.variant_id)
             if unavailable:
+                STOCK_RESERVATION_FAILURES.inc()
                 # Raised before commit: the UoW rolls the reservations back.
                 raise ConflictError(
                     "Some items are unavailable",
@@ -48,6 +53,7 @@ class OrderService:
             )
             await uow.orders.empty_cart(cart_id)
             await uow.commit()
+            ORDERS_CREATED.inc()
             return order
 
     async def get(self, user_id: UUID, order_id: UUID) -> Order:

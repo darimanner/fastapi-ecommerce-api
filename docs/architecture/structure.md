@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). The rest of the tree is the target layout.
+Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`, `metrics.py`, `telemetry.py`), `core/crud.py`, `core/slug.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). The rest of the tree is the target layout.
 
 The approach is a **modular monolith**: each domain lives in its own folder and is self-contained. This improves cohesion, makes it easier to extract a module into a separate service later, and keeps feature work local.
 
@@ -35,7 +35,7 @@ src/ecommerce/
 │   │   └── base.py           # DomainEvent base
 │   ├── redis.py              # Redis client, get_redis dependency
 │   ├── counts.py             # VersionedCounts: cached totals invalidated by INCR
-│   ├── tasks.py              # Taskiq broker, scheduler, worker startup/shutdown
+│   ├── tasks.py              # Taskiq broker, scheduler, worker startup/shutdown (logging, telemetry)
 │   ├── cache/
 │   │   ├── backend.py        # AbstractCache Protocol
 │   │   └── redis.py          # RedisCache
@@ -49,15 +49,15 @@ src/ecommerce/
 │   │   ├── offset.py         # OffsetParams, Page[T]
 │   │   └── cursor.py         # CursorParams, CursorPage[T], cursor encoding
 │   ├── observability/
-│   │   ├── logging.py        # structlog setup
+│   │   ├── logging.py        # structlog setup, secret masking, trace ids, OTLP log export
 │   │   ├── middleware.py     # request id
-│   │   ├── tracing.py        # OpenTelemetry
-│   │   └── metrics.py        # Prometheus
+│   │   ├── metrics.py        # Prometheus metrics, MetricsMiddleware, GET /metrics
+│   │   └── telemetry.py      # OpenTelemetry providers, OTLP exporters, instrumentation
 │   ├── rate_limit.py         # sliding window counter in Redis, middleware, RateLimit dependency
 │   └── deps/                 # Cross-cutting DI (current_user, etc.)
 │
 ├── api/
-│   └── health.py             # Health endpoint
+│   └── health.py             # /health/live and /health/ready
 │
 ├── interfaces/               # Protocol contracts - the core's public API
 │   ├── repository.py         # Repository[T], Slice[T]

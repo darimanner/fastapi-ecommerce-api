@@ -92,7 +92,7 @@ For GET endpoints: ETag + `Cache-Control`. A middleware computes a hash of the r
 
 - `broker`: a `RedisStreamBroker` on `settings.redis.url` (acknowledged delivery). There is no result backend: no task returns a value anyone reads.
 - `scheduler`: a `TaskiqScheduler` with a `LabelScheduleSource`, so a task carries its own schedule in its `schedule` label.
-- `WORKER_STARTUP` sets up logging the way `main.py` does; `WORKER_SHUTDOWN` disposes the database engine.
+- `WORKER_STARTUP` sets up logging the way `main.py` does and starts telemetry as `{app name}-worker` (a no-op without `TELEMETRY__ENDPOINT`; SQLAlchemy is traced, Redis is not, see [Observability](observability.md#the-worker)); `WORKER_SHUTDOWN` disposes the database engine and flushes telemetry.
 
 The tasks themselves live in the modules (`modules/orders/tasks.py`) and are entrypoints like routers: they build the service from `get_uow()` and call it. The API process never imports `core/tasks.py`, so it never starts a broker.
 
@@ -111,7 +111,7 @@ What this means for behavior:
 - A lost scheduler message is made up by the next run, which picks up whatever is still overdue. A duplicate message is harmless: the second expiry of an order loses the CAS. See [ADR-0008](../adr/0008-reservation-expiry-periodic-sweep.md).
 - The stream is capped at about 1000 messages. Trimmed or old unacknowledged messages are dropped, and the sweep does not care: the next run picks up whatever is still overdue.
 - If the worker is down while the scheduler runs, the missed minutes queue up and replay as a short burst of no-op runs when it comes back; the CAS makes them harmless.
-- The task logs nothing when there is no work, so an idle worker and a dead one look the same until metrics exist (planned with observability).
+- The task logs nothing when there is no work, so an idle worker and a dead one look the same: the worker has no metrics endpoint. With `TELEMETRY__ENDPOINT` set, every run still produces an `orders.expire_sweep` span.
 
 ### FastAPI BackgroundTasks vs Taskiq
 

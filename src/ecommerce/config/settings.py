@@ -5,6 +5,7 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
+    HttpUrl,
     PostgresDsn,
     RedisDsn,
     SecretStr,
@@ -21,6 +22,19 @@ class AppSettings(BaseModel):
 class LoggerSettings(BaseModel):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
     debug: bool = False
+
+
+def _empty_is_none(value: object) -> object:
+    return None if value == "" else value
+
+
+class TelemetrySettings(BaseModel):
+    # OTLP/HTTP base URL of the collector; unset or empty turns trace and log export off.
+    endpoint: Annotated[HttpUrl | None, BeforeValidator(_empty_is_none)] = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.endpoint is not None
 
 
 class DatabaseSettings(BaseModel):
@@ -82,6 +96,7 @@ class Settings(BaseSettings):
 
     app: AppSettings = AppSettings()
     logger: LoggerSettings = LoggerSettings()
+    telemetry: TelemetrySettings = TelemetrySettings()
     catalog: CatalogSettings = CatalogSettings()
     orders: OrderSettings = OrderSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()

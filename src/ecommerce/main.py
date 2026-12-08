@@ -8,7 +8,13 @@ from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine
 from ecommerce.core.exceptions.handlers import register_exception_handlers
 from ecommerce.core.observability.logging import setup_logging
+from ecommerce.core.observability.metrics import (
+    MetricsMiddleware,
+    metrics_router,
+    skip_telemetry,
+)
 from ecommerce.core.observability.middleware import request_context
+from ecommerce.core.observability.telemetry import start_telemetry
 from ecommerce.core.rate_limit import RateLimitMiddleware
 from ecommerce.core.redis import redis_client
 from ecommerce.modules.auth import router as auth
@@ -21,19 +27,45 @@ from ecommerce.modules.products import router as products
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
-    yield
-    await engine.dispose()
-    await redis_client.aclose()
+    # Started here, not in create_app: the global providers are one per process.
+    telemetry = start_telemetry(settings.app.name)
+    try:
+        yield
+        await engine.dispose()
+        await redis_client.aclose()
+    finally:
+        # Last, and even when cleanup fails: those are the logs worth exporting.
+        if telemetry:
+            telemetry.shutdown()
 
 
 def create_app() -> FastAPI:
-    setup_logging(settings.logger.level, debug=settings.logger.debug)
-    app = FastAPI(title=settings.app.name, lifespan=lifespan)
-    # Added first, so request_context stays outermost and 429s carry a request id.
+    setup_logging(
+        settings.logger.level,
+        debug=settings.logger.debug,
+        export_logs=settings.telemetry.enabled,
+    )
+    app = FastAPI(
+        title=settings.app.name,
+        lifespan=lifespan,
+        # Request spans only: metrics are Prometheus, and the native log records carry
+        # exception messages and stack traces that would bypass mask_secrets. No
+        # auto_configure: FASTAPI_OTEL_AUTO_CONFIGURE would add exporters of its own.
+        telemetry={
+            "metrics": False,
+            "logs": False,
+            "auto_configure": False,
+            "exclude": skip_telemetry,
+        },
+    )
+    # Added before request_context, so 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)
     app.middleware("http")(request_context)
+    # Added last, so it is outermost and also counts 429s and 500s.
+    app.add_middleware(MetricsMiddleware)
     register_exception_handlers(app)
     app.include_router(health.router)
+    app.include_router(metrics_router)
     routers = (
         auth.router,
         auth.users_router,

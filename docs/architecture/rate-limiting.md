@@ -13,7 +13,7 @@ Two parts in one module, both counting through the same function, `hit(redis, ke
 - `RateLimitMiddleware` (ASGI, registered in `create_app()`) applies the `default` limit to every request whose path starts with `/api/`. `/health/*`, `/docs` and `/openapi.json` are not limited.
 - `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. They apply a stricter limit on top of the global one.
 
-The middleware is added before `request_context`, so `request_context` stays outermost and a 429 is logged with a request id.
+The middleware is added before `request_context`, so it sits inside it and a 429 is logged with a request id. `MetricsMiddleware` is outermost, so a 429 is also counted in `http_requests_total`.
 
 A request to a limited route is counted twice: once against the global budget, then against the route's own. The global check runs first, so a request rejected by a route limit has already used one unit of the global budget.
 

@@ -33,7 +33,7 @@ The [rate limiter](rate-limiting.md) keys on the client address that uvicorn put
 
 ## Docker Compose
 
-[`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL and Redis; the target stack adds:
+[`compose.yaml`](../../compose.yaml) runs the dependencies for local development. Today it has PostgreSQL and Redis. The observability stack is planned for the next change and adds:
 
 | Service | Purpose |
 |---------|---------|
@@ -43,7 +43,7 @@ The [rate limiter](rate-limiting.md) keys on the client address that uvicorn put
 | `prometheus` | metrics, scrapes `/metrics` |
 | `grafana` | dashboards with log and trace correlation |
 
-The observability services run under a compose profile (`docker compose --profile observability up`), so the default `make up` stays light.
+The observability services will run under a compose profile (`docker compose --profile observability up`), so the default `make up` stays light. Until then the app can export to any OTLP/HTTP receiver, see [Metrics and telemetry](#metrics-and-telemetry).
 
 Locally, the app runs **outside compose** for hot reload: `make run`. Compose brings up only the dependencies.
 
@@ -95,13 +95,17 @@ Locally, the same checks plus:
 - **CHANGELOG.md** via `git-cliff` (generated from conventional commits)
 - On a tag push, the workflow builds a Docker image with the version tag, pushes it to the registry, and optionally creates a GitHub Release
 
-## Observability config in production
+## Metrics and telemetry
 
-See [Observability](observability.md). Minimum:
+See [Observability](observability.md). What the deployment has to do:
 
-- OTLP endpoint on the OpenTelemetry Collector, which routes traces to Tempo, logs to Loki, and metrics to Prometheus (viewed in Grafana)
-- Prometheus scrapes `/metrics`
-- structlog in JSON mode -> stdout -> cluster log aggregator
+- **Export:** set `TELEMETRY__ENDPOINT` (the OTLP/HTTP base URL, for example `http://otel-collector:4318`) on the API and on the worker; the app posts to `{endpoint}/v1/traces` and `{endpoint}/v1/logs`. Unset or empty means no export: no providers, no threads. The scheduler does not export. The settings have no OTLP headers, so the collector has to be reachable without credentials, for example inside the cluster network. Keep `LOGGER__DEBUG` off where the endpoint is set: it shows bound SQL parameters in error messages, and error text is exported as it is.
+- **Block `/metrics` at the proxy.** The endpoint is unauthenticated and lives on the API port next to the public routes. The reverse proxy or ingress must not route `/metrics` from outside; the scraper reaches the pod directly or through an internal service.
+- **One uvicorn process per container.** Metrics are per process, so `uvicorn --workers N` would give every scrape a random worker's numbers. Scale with replicas (the image `CMD` starts one process). The worker has no `/metrics`.
+- **Stop grace of at least 5 s.** On shutdown the API and the worker flush pending telemetry. With a dead collector that takes up to about 4 s, so a shorter grace period cuts the last batch of logs and traces (the 10 s of `docker stop` is enough).
+- **Logs on stdout:** structlog writes JSON to stdout for the cluster log aggregator, with or without the OTLP export.
+
+Planned for the next change: the collector, Tempo, Loki, Prometheus and Grafana that receive all of this, and a scrape config for Prometheus. None of them exists in this repository yet.
 
 ## Secrets
 

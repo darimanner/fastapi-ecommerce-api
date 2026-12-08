@@ -35,6 +35,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0007 - Stock reservation with a conditional UPDATE under a cart lock](0007-stock-reservation-conditional-update.md)
 - [0008 - Reservation expiry as a periodic sweep](0008-reservation-expiry-periodic-sweep.md)
 - [0009 - A custom sliding window rate limiter on Redis](0009-custom-sliding-window-rate-limiter.md)
+- [0010 - Prometheus metrics from our own ASGI middleware, scraped at /metrics](0010-prometheus-metrics-endpoint.md)
 
 ## Candidates
 
