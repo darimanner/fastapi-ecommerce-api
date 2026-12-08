@@ -88,14 +88,25 @@ def test_telemetry_is_off_by_default(
 ) -> None:
     monkeypatch.delenv("TELEMETRY__ENDPOINT", raising=False)
     monkeypatch.chdir(tmp_path)
+    telemetry = load_settings().telemetry
 
-    assert load_settings().telemetry.endpoint is None
+    assert telemetry.endpoint is None
+    assert telemetry.enabled is False
 
 
 def test_telemetry_endpoint_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TELEMETRY__ENDPOINT", "http://localhost:4318")
+    telemetry = load_settings().telemetry
 
-    assert str(load_settings().telemetry.endpoint) == "http://localhost:4318/"
+    assert str(telemetry.endpoint) == "http://localhost:4318/"
+    assert telemetry.enabled is True
+
+
+def test_empty_telemetry_endpoint_means_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A compose file passing `TELEMETRY__ENDPOINT=${OTLP:-}` sets it empty.
+    monkeypatch.setenv("TELEMETRY__ENDPOINT", "")
+
+    assert load_settings().telemetry.endpoint is None
 
 
 def test_auth_defaults(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

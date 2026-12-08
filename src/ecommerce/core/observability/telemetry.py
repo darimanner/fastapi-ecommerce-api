@@ -10,7 +10,6 @@ from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
-from sqlalchemy.ext.asyncio import AsyncEngine
 
 from ecommerce.config.settings import settings
 from ecommerce.core.db.sessions import engine
@@ -25,13 +24,15 @@ MAX_QUEUE_SIZE = 512
 class Telemetry:
     tracer_provider: TracerProvider
     logger_provider: LoggerProvider
+    redis_instrumented: bool
 
     def shutdown(self) -> None:
         # Stopping a provider flushes what its batch processor still holds.
         self.tracer_provider.shutdown()
         self.logger_provider.shutdown()
         SQLAlchemyInstrumentor().uninstrument()
-        RedisInstrumentor().uninstrument()
+        if self.redis_instrumented:
+            RedisInstrumentor().uninstrument()
 
 
 def otlp_processors(endpoint: str) -> tuple[SpanProcessor, LogRecordProcessor]:
@@ -49,9 +50,9 @@ def setup_telemetry(
     span_processor: SpanProcessor,
     log_processor: LogRecordProcessor,
     *,
-    db_engine: AsyncEngine = engine,
+    instrument_redis: bool = True,
 ) -> Telemetry:
-    """Installs the global providers and instruments the database and Redis."""
+    """Installs the global providers; instruments the database and, by default, Redis."""
     resource = Resource({"service.name": service_name})
     tracer_provider = TracerProvider(resource=resource)
     tracer_provider.add_span_processor(span_processor)
@@ -60,15 +61,18 @@ def setup_telemetry(
     trace.set_tracer_provider(tracer_provider)
     logs.set_logger_provider(logger_provider)
     SQLAlchemyInstrumentor().instrument(
-        engine=db_engine.sync_engine, tracer_provider=tracer_provider
+        engine=engine.sync_engine, tracer_provider=tracer_provider
     )
-    RedisInstrumentor().instrument(tracer_provider=tracer_provider)
-    return Telemetry(tracer_provider, logger_provider)
+    if instrument_redis:
+        RedisInstrumentor().instrument(tracer_provider=tracer_provider)
+    return Telemetry(tracer_provider, logger_provider, instrument_redis)
 
 
-def start_telemetry(service_name: str) -> Telemetry | None:
+def start_telemetry(
+    service_name: str, *, instrument_redis: bool = True
+) -> Telemetry | None:
     """Exports to TELEMETRY__ENDPOINT; with it unset nothing is installed."""
-    endpoint = settings.telemetry.endpoint
-    if endpoint is None:
+    if not settings.telemetry.enabled:
         return None
-    return setup_telemetry(service_name, *otlp_processors(str(endpoint)))
+    processors = otlp_processors(str(settings.telemetry.endpoint))
+    return setup_telemetry(service_name, *processors, instrument_redis=instrument_redis)

@@ -29,25 +29,34 @@ from ecommerce.modules.products import router as products
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     # Started here, not in create_app: the global providers are one per process.
     telemetry = start_telemetry(settings.app.name)
-    yield
-    await engine.dispose()
-    await redis_client.aclose()
-    if telemetry:
-        telemetry.shutdown()
+    try:
+        yield
+        await engine.dispose()
+        await redis_client.aclose()
+    finally:
+        # Last, and even when cleanup fails: those are the logs worth exporting.
+        if telemetry:
+            telemetry.shutdown()
 
 
 def create_app() -> FastAPI:
     setup_logging(
         settings.logger.level,
         debug=settings.logger.debug,
-        export_logs=settings.telemetry.endpoint is not None,
+        export_logs=settings.telemetry.enabled,
     )
     app = FastAPI(
         title=settings.app.name,
         lifespan=lifespan,
         # Request spans only: metrics are Prometheus, and the native log records carry
-        # exception messages and stack traces that would bypass mask_secrets.
-        telemetry={"metrics": False, "logs": False, "exclude": skip_telemetry},
+        # exception messages and stack traces that would bypass mask_secrets. No
+        # auto_configure: FASTAPI_OTEL_AUTO_CONFIGURE would add exporters of its own.
+        telemetry={
+            "metrics": False,
+            "logs": False,
+            "auto_configure": False,
+            "exclude": skip_telemetry,
+        },
     )
     # Added first, so request_context stays outermost and 429s carry a request id.
     app.add_middleware(RateLimitMiddleware)

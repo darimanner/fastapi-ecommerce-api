@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 import logging
 import os
@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock
 from uuid import uuid7
 
 from httpx import AsyncClient
-from opentelemetry import trace
+from opentelemetry import logs as otel_logs, trace
 from opentelemetry.logs import SeverityNumber
 from opentelemetry.sdk.logs.export import (
     InMemoryLogRecordExporter,
@@ -31,14 +31,14 @@ from taskiq import TaskiqState
 from ecommerce import main
 from ecommerce.config.settings import settings
 from ecommerce.core import tasks as worker
-from ecommerce.core.observability import telemetry
+from ecommerce.core.observability import logging as app_logging, telemetry
 from ecommerce.core.observability.logging import (
     add_trace_context,
     emit_otel_log,
-    log,
     mask_secrets,
     setup_logging,
 )
+from ecommerce.core.observability.metrics import skip_telemetry
 from ecommerce.core.observability.telemetry import (
     otlp_processors,
     setup_telemetry,
@@ -73,6 +73,25 @@ print(f"SHUTDOWN_SECONDS={time.perf_counter() - started}")
 """
 
 
+WORKER_SCRIPT = """
+import asyncio
+from opentelemetry.instrumentation.redis import RedisInstrumentor
+from opentelemetry.instrumentation.sqlalchemy import SQLAlchemyInstrumentor
+from taskiq import TaskiqState
+from ecommerce.core import tasks
+
+async def main():
+    state = TaskiqState()
+    await tasks.on_startup(state)
+    redis = RedisInstrumentor()._is_instrumented_by_opentelemetry
+    sqlalchemy = SQLAlchemyInstrumentor()._is_instrumented_by_opentelemetry
+    print(f"INSTRUMENTED redis={redis} sqlalchemy={sqlalchemy}")
+    await tasks.on_shutdown(state)
+
+asyncio.run(main())
+"""
+
+
 class Exporters(NamedTuple):
     spans: InMemorySpanExporter
     logs: InMemoryLogRecordExporter
@@ -92,12 +111,12 @@ def use_logging(*, export_logs: bool) -> None:
 def exporters(engine: AsyncEngine) -> Iterator[Exporters]:
     # The only place that installs the global providers; the exporters are shared.
     spans, logs = InMemorySpanExporter(), InMemoryLogRecordExporter()
-    installed = setup_telemetry(
-        "test-api",
-        SimpleSpanProcessor(spans),
-        SimpleLogRecordProcessor(logs),
-        db_engine=engine,
-    )
+    with pytest.MonkeyPatch.context() as patch:
+        # The test client talks to this engine, not to the module's own.
+        patch.setattr(telemetry, "engine", engine)
+        installed = setup_telemetry(
+            "test-api", SimpleSpanProcessor(spans), SimpleLogRecordProcessor(logs)
+        )
     use_logging(export_logs=True)
     yield Exporters(spans, logs)
     use_logging(export_logs=False)
@@ -278,7 +297,9 @@ def test_emit_exports_a_masked_record_with_the_level_as_severity(
 def test_password_field_is_masked_in_the_real_chain(
     logs: InMemoryLogRecordExporter,
 ) -> None:
-    log.warning("login.failed", password="hunter2")  # noqa: S106
+    # Not `from ... import log`: pytest probes module attributes at collection, which
+    # would bind the lazy logger to the chain of that moment.
+    app_logging.log.warning("login.failed", password="hunter2")  # noqa: S106
 
     (exported,) = logs.get_finished_logs()
     assert exported.log_record.attributes is not None
@@ -295,17 +316,19 @@ def test_emit_inside_a_span_carries_its_trace_id(logs: InMemoryLogRecordExporter
     assert exported.log_record.span_id == context.span_id
 
 
-@pytest.mark.parametrize("as_tuple", [False, True], ids=["instance", "exc_info tuple"])
+@pytest.mark.parametrize(
+    "form",
+    [lambda exc: exc, lambda _: sys.exc_info(), lambda _: True],
+    ids=["instance", "exc_info tuple", "exc_info=True"],
+)
 def test_emit_passes_the_exception(
-    logs: InMemoryLogRecordExporter, as_tuple: bool
+    logs: InMemoryLogRecordExporter, form: Callable[[BaseException], object]
 ) -> None:
     try:
         raise ValueError("boom")
     except ValueError as exc:
-        exc_info = sys.exc_info() if as_tuple else exc
-        emit_otel_log(
-            None, "error", {"event": "x", "level": "error", "exc_info": exc_info}
-        )
+        event = {"event": "x", "level": "error", "exc_info": form(exc)}
+        emit_otel_log(None, "error", event)
 
     (exported,) = logs.get_finished_logs()
     attributes = exported.log_record.attributes
@@ -313,6 +336,15 @@ def test_emit_passes_the_exception(
     assert attributes["exception.type"] == "ValueError"
     assert attributes["exception.message"] == "boom"
     assert "exc_info" not in attributes
+
+
+def test_emit_with_exc_info_true_outside_an_exception_adds_none(
+    logs: InMemoryLogRecordExporter,
+) -> None:
+    emit_otel_log(None, "error", {"event": "x", "level": "error", "exc_info": True})
+
+    (exported,) = logs.get_finished_logs()
+    assert exported.log_record.attributes == {}
 
 
 def test_stdlib_records_are_exported_too(logs: InMemoryLogRecordExporter) -> None:
@@ -380,21 +412,50 @@ def test_start_telemetry_without_an_endpoint_installs_nothing(
     assert trace.get_tracer_provider() is provider
 
 
+@pytest.mark.parametrize("instrument_redis", [True, False])
 def test_start_telemetry_exports_to_the_configured_endpoint(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, instrument_redis: bool
 ) -> None:
-    calls: list[tuple[object, ...]] = []
+    setup = Mock()
     monkeypatch.setattr(settings.telemetry, "endpoint", HttpUrl("http://collector:4318"))
     monkeypatch.setattr(
         telemetry, "otlp_processors", lambda url: (f"spans {url}", f"logs {url}")
     )
-    monkeypatch.setattr(telemetry, "setup_telemetry", lambda *args: calls.append(args))
+    monkeypatch.setattr(telemetry, "setup_telemetry", setup)
 
-    start_telemetry("svc")
+    start_telemetry("svc", instrument_redis=instrument_redis)
 
-    assert calls == [
-        ("svc", "spans http://collector:4318/", "logs http://collector:4318/")
-    ]
+    setup.assert_called_once_with(
+        "svc",
+        "spans http://collector:4318/",
+        "logs http://collector:4318/",
+        instrument_redis=instrument_redis,
+    )
+
+
+@pytest.mark.parametrize("instrument_redis", [True, False])
+def test_setup_instruments_redis_only_when_asked(
+    monkeypatch: pytest.MonkeyPatch, instrument_redis: bool
+) -> None:
+    redis, sqlalchemy = Mock(), Mock()
+    monkeypatch.setattr(telemetry, "RedisInstrumentor", redis)
+    monkeypatch.setattr(telemetry, "SQLAlchemyInstrumentor", sqlalchemy)
+    # The global providers are already installed by the session fixture.
+    monkeypatch.setattr(trace, "set_tracer_provider", Mock())
+    monkeypatch.setattr(otel_logs, "set_logger_provider", Mock())
+
+    installed = setup_telemetry(
+        "svc",
+        SimpleSpanProcessor(InMemorySpanExporter()),
+        SimpleLogRecordProcessor(InMemoryLogRecordExporter()),
+        instrument_redis=instrument_redis,
+    )
+    installed.shutdown()
+
+    assert redis.return_value.instrument.called is instrument_redis
+    assert redis.return_value.uninstrument.called is instrument_redis
+    sqlalchemy.return_value.instrument.assert_called_once()
+    sqlalchemy.return_value.uninstrument.assert_called_once()
 
 
 def test_exporters_post_to_the_signal_path_with_a_short_timeout(
@@ -441,9 +502,27 @@ async def test_worker_names_its_service_and_shuts_telemetry_down(
     await cast(Awaitable[None], worker.on_startup(state))
     await cast(Awaitable[None], worker.on_shutdown(state))
 
-    start.assert_called_once_with(f"{settings.app.name}-worker")
+    # Idle broker polling would make a root Redis span every 2 s.
+    start.assert_called_once_with(f"{settings.app.name}-worker", instrument_redis=False)
     started.shutdown.assert_called_once_with()
     assert setup.call_args.kwargs["export_logs"] is exported
+
+
+async def test_worker_shutdown_works_when_startup_never_ran() -> None:
+    await cast(Awaitable[None], worker.on_shutdown(TaskiqState()))
+
+
+async def test_worker_shuts_telemetry_down_when_cleanup_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    state = TaskiqState()
+    state.telemetry = Mock()
+    monkeypatch.setattr(worker, "engine", Mock(dispose=AsyncMock(side_effect=OSError)))
+
+    with pytest.raises(OSError):
+        await cast(Awaitable[None], worker.on_shutdown(state))
+
+    state.telemetry.shutdown.assert_called_once_with()
 
 
 class LifespanStubs(NamedTuple):
@@ -472,6 +551,33 @@ async def test_lifespan_starts_telemetry_and_shuts_it_down(
         lifespan_stubs.telemetry.shutdown.assert_not_called()
 
     lifespan_stubs.telemetry.shutdown.assert_called_once_with()
+
+
+async def test_lifespan_shuts_telemetry_down_when_cleanup_fails(
+    lifespan_stubs: LifespanStubs,
+) -> None:
+    lifespan_stubs.engine.dispose.side_effect = OSError
+
+    with pytest.raises(OSError):
+        async with main.lifespan(main.app):
+            pass
+
+    lifespan_stubs.telemetry.shutdown.assert_called_once_with()
+
+
+def test_native_telemetry_stays_on_request_spans_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # An environment opt-in must not give FastAPI its own exporters or native logs.
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    monkeypatch.setattr(main, "setup_logging", Mock())
+
+    config = main.create_app()._telemetry
+
+    assert config["metrics"] is False
+    assert config["logs"] is False
+    assert config["auto_configure"] is False
+    assert config["exclude"] is skip_telemetry
 
 
 @contextmanager
@@ -509,19 +615,28 @@ def dead_collector(request: pytest.FixtureRequest) -> Iterator[str]:
         yield f"http://127.0.0.1:{sock.getsockname()[1]}"
 
 
-def test_dead_collector_neither_fails_requests_nor_hangs_shutdown(
-    dead_collector: str,
-) -> None:
-    env = {**os.environ, "TELEMETRY__ENDPOINT": dead_collector}
-
-    result = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", DEAD_COLLECTOR_SCRIPT],
-        env=env,
+def run_child(script: str, endpoint: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        env={**os.environ, "TELEMETRY__ENDPOINT": endpoint},
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
     )
+
+
+def test_worker_instruments_the_database_but_not_redis() -> None:
+    result = run_child(WORKER_SCRIPT, "http://127.0.0.1:1")
+
+    assert result.returncode == 0, result.stderr
+    assert "INSTRUMENTED redis=False sqlalchemy=True" in result.stdout
+
+
+def test_dead_collector_neither_fails_requests_nor_hangs_shutdown(
+    dead_collector: str,
+) -> None:
+    result = run_child(DEAD_COLLECTOR_SCRIPT, dead_collector)
 
     assert result.returncode == 0, result.stderr
     # An export was attempted, so the exporters really are wired to the endpoint.

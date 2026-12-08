@@ -18,13 +18,20 @@ async def on_startup(state: TaskiqState) -> None:
     setup_logging(
         settings.logger.level,
         debug=settings.logger.debug,
-        export_logs=settings.telemetry.endpoint is not None,
+        export_logs=settings.telemetry.enabled,
     )
-    state.telemetry = start_telemetry(f"{settings.app.name}-worker")
+    # No Redis spans: the broker polls every 2 s, each poll would be a root span.
+    state.telemetry = start_telemetry(
+        f"{settings.app.name}-worker", instrument_redis=False
+    )
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def on_shutdown(state: TaskiqState) -> None:
-    await engine.dispose()
-    if state.telemetry:
-        state.telemetry.shutdown()
+    try:
+        await engine.dispose()
+    finally:
+        # Startup may have failed before it set state.telemetry.
+        telemetry = getattr(state, "telemetry", None)
+        if telemetry:
+            telemetry.shutdown()

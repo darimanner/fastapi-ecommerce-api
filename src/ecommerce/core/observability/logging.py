@@ -37,7 +37,9 @@ def _attribute(value: object) -> AttributeValue:
 
 
 def _exception(exc_info: object) -> BaseException | None:
-    # An exception, or the (type, value, traceback) tuple of a stdlib record.
+    # An exception, a stdlib (type, value, traceback) tuple, or True from log.exception().
+    if exc_info is True:
+        exc_info = sys.exc_info()
     if isinstance(exc_info, tuple):
         exc_info = exc_info[1]
     return exc_info if isinstance(exc_info, BaseException) else None

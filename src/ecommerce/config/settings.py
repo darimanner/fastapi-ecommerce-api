@@ -24,9 +24,17 @@ class LoggerSettings(BaseModel):
     debug: bool = False
 
 
+def _empty_is_none(value: object) -> object:
+    return None if value == "" else value
+
+
 class TelemetrySettings(BaseModel):
-    # OTLP/HTTP base URL of the collector; unset turns trace and log export off.
-    endpoint: HttpUrl | None = None
+    # OTLP/HTTP base URL of the collector; unset or empty turns trace and log export off.
+    endpoint: Annotated[HttpUrl | None, BeforeValidator(_empty_is_none)] = None
+
+    @property
+    def enabled(self) -> bool:
+        return self.endpoint is not None
 
 
 class DatabaseSettings(BaseModel):
