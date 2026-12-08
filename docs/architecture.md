@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today: nested settings (`config/settings.py`), the DB base (`core/db`), base exceptions with RFC 7807 handlers (`core/exceptions`), structlog logging and request id middleware (`core/observability`), the health endpoint (`api/health.py`), the app factory (`main.py`), Alembic in `migrations/`, and tests with testcontainers. The rest of this document describes the target architecture.
+Implemented today: nested settings (`config/settings.py`), the DB base (`core/db`), base exceptions with RFC 7807 handlers (`core/exceptions`), structlog logging and request id middleware, Prometheus metrics at `/metrics`, and OpenTelemetry traces and logs exported over OTLP (`core/observability`), the health endpoints (`api/health.py`), the app factory (`main.py`), Alembic in `migrations/`, and tests with testcontainers. The rest of this document describes the target architecture.
 
 This document is the entry point to the project's architecture documentation.
 
@@ -56,7 +56,7 @@ This document is the entry point to the project's architecture documentation.
 | Logging | structlog |
 | Background tasks | Taskiq |
 | Cache | Redis |
-| Observability | OpenTelemetry Collector -> Tempo (traces), Loki (logs), Prometheus (metrics), Grafana |
+| Observability | prometheus-client (metrics at `/metrics`), OpenTelemetry SDK (traces and logs over OTLP/HTTP); planned: OpenTelemetry Collector -> Tempo (traces), Loki (logs), Prometheus (scraper), Grafana |
 | Auth | PyJWT + argon2-cffi |
 | Package manager | uv |
 | Linter/Formatter | ruff |
@@ -72,5 +72,5 @@ This document is the entry point to the project's architecture documentation.
 4. **Pure domain core, fat infrastructure** - business logic without the framework
 5. **Explicit transactions** - transaction management in one place (Unit of Work)
 6. **Fail loudly, recover deliberately** - domain exceptions, a single error format
-7. **Observable by default** - structured logs and traces out of the box
+7. **Observable by default** - structured logs and Prometheus metrics always on; traces and logs go out over OTLP as soon as `TELEMETRY__ENDPOINT` is set
 8. **Reusable framework, replaceable domain** - `core/` stays unchanged, `modules/` is the domain

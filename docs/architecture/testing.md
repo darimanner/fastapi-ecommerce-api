@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 >
-> Exists today: pytest-asyncio, httpx `AsyncClient`, testcontainers PostgreSQL, schema built by Alembic migrations plus `alembic check`, per-test transaction rollback, `make test` (`pytest --cov`, 85% gate), and CI via `.github/workflows/ci.yml`. Module tests live in `tests/modules/` and go through HTTP; the `client` fixture swaps both `get_db` and `get_uow` for sessions on the test transaction. The category tree rules have SQL in them, so they are tested against Postgres, including a race of two concurrent moves on real commits. Checkout is tested the same way: ten parallel checkouts for the last unit, a double checkout by one user and a checkout racing an add-to-cart. Status changes are tested on real commits too: a cancel racing mark paid has one winner, and two cancels restock once. The expiry sweep is tested the same way: the expire step racing mark paid and a customer cancel on real commits (`tests/modules/test_orders_concurrency.py`), the task itself with a database error on one order (`tests/modules/test_order_tasks.py`). The rate limiter is tested against a real Redis: the counter in `tests/core/test_rate_limit.py`, the limits through HTTP in `tests/test_rate_limit.py`; `tests/conftest.py` turns it off for all other tests. Planned: `FakeUnitOfWork` unit tests for services whose rules need no SQL, polyfactory factories.
+> Exists today: pytest-asyncio, httpx `AsyncClient`, testcontainers PostgreSQL, schema built by Alembic migrations plus `alembic check`, per-test transaction rollback, `make test` (`pytest --cov`, 85% gate), and CI via `.github/workflows/ci.yml`. Module tests live in `tests/modules/` and go through HTTP; the `client` fixture swaps both `get_db` and `get_uow` for sessions on the test transaction. The category tree rules have SQL in them, so they are tested against Postgres, including a race of two concurrent moves on real commits. Checkout is tested the same way: ten parallel checkouts for the last unit, a double checkout by one user and a checkout racing an add-to-cart. Status changes are tested on real commits too: a cancel racing mark paid has one winner, and two cancels restock once. The expiry sweep is tested the same way: the expire step racing mark paid and a customer cancel on real commits (`tests/modules/test_orders_concurrency.py`), the task itself with a database error on one order (`tests/modules/test_order_tasks.py`). The rate limiter is tested against a real Redis: the counter in `tests/core/test_rate_limit.py`, the limits through HTTP in `tests/test_rate_limit.py`; `tests/conftest.py` turns it off for all other tests. Metrics and telemetry have their own files, see [Metrics and telemetry](#metrics-and-telemetry). Planned: `FakeUnitOfWork` unit tests for services whose rules need no SQL, polyfactory factories.
 
 ## Structure
 
@@ -83,6 +83,15 @@ async def client(app: FastAPI, db_session: AsyncSession) -> AsyncIterator[AsyncC
         yield c
     app.dependency_overrides.clear()
 ```
+
+### Metrics and telemetry
+
+Both go through HTTP like the rest, with a few rules because the state is global to the process:
+
+- **Metrics** (`tests/test_metrics.py`, the two counter tests in `tests/modules/test_orders.py`): the Prometheus registry cannot be reset, so tests assert deltas of `REGISTRY.get_sample_value` around a request. They cover the template label (never the id), the shared `unmatched` series, the bounded `method` label, the 429 and 500 counts, probes and `/metrics` not counted, and the pool gauge. The 500 test builds its own app with a route that raises.
+- **Traces and logs** (`tests/test_telemetry.py`): OpenTelemetry providers can be set once per process, so one session-scoped fixture installs them with in-memory exporters and every test clears the exporters. Tests check the request span (`http.route`, `request_id`, a SQLAlchemy child span, no span for probes), the sweep span, that no password string reaches an exported span or log record, that the `request.completed` log carries the request span's ids, and the worker and lifespan hooks with stubs. The settings tests are in `tests/test_settings.py`.
+- **Dead collector:** the global providers cannot be installed twice, so the closed-port and blackhole cases run the real lifespan in a child process with 3000 spans and logs queued and assert that shutdown takes under 6 s. They add a few seconds to the suite.
+- **Do not** `from ecommerce.core.observability.logging import log` in `tests/test_telemetry.py`: pytest probes module attributes at collection, which binds structlog's lazy proxy to whichever processor list exists at that moment. The file reads `app_logging.log` through the module instead.
 
 ### Contract / E2E
 

@@ -16,7 +16,7 @@ Work in progress. The v1 scope:
 - Order status changes (done): a state machine (pending, paid, shipped, delivered, cancelled) where each change is one compare-and-set `UPDATE`, so racing changes have exactly one winner; a customer cancels their own pending order and the stock returns in the same transaction; admins list all orders and move them along the graph with `PATCH /api/v1/admin/orders/{id}`
 - Reservation expiry (done): a Taskiq scheduler fires a sweep every minute that cancels pending orders past their `expires_at` and returns the stock, one transaction per order, safe against racing payments and cancels; run it with `make worker` and `make scheduler`
 - Rate limiting (done): a sliding window counter in Redis, a global per-IP limit on `/api/` and stricter limits on login and registration; the global limit fails open and the auth limits fail closed when Redis is down
-- Observability: structured logs, traces and metrics with OpenTelemetry, Prometheus, Tempo, Loki and Grafana
+- Observability (partly done): JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; the collector, Tempo, Loki, Prometheus and Grafana stack and the dashboard are planned
 
 ## Stack
 
@@ -25,7 +25,7 @@ Work in progress. The v1 scope:
 | API | FastAPI, Pydantic v2; Typer (management CLI) |
 | Database | PostgreSQL, SQLAlchemy 2 (async, asyncpg), Alembic |
 | Background jobs and cache | Redis (count cache, refresh tokens, Taskiq broker); Taskiq (worker and scheduler) |
-| Observability | structlog; OpenTelemetry, Prometheus, Grafana (planned) |
+| Observability | structlog, prometheus-client, OpenTelemetry (OTLP/HTTP); collector, Tempo, Loki, Prometheus, Grafana (planned) |
 | Tooling | uv, ruff, mypy (strict), pytest, testcontainers, Docker |
 
 ## Architecture
@@ -73,7 +73,7 @@ make admin email=admin@example.com
 make run
 ```
 
-Health checks are served at http://127.0.0.1:8000/health/live and http://127.0.0.1:8000/health/ready (pings the database).
+Health checks are served at http://127.0.0.1:8000/health/live and http://127.0.0.1:8000/health/ready (pings the database). Prometheus metrics are at http://127.0.0.1:8000/metrics; it is unauthenticated, so block it at the proxy in a deployment. Set `TELEMETRY__ENDPOINT` (an OTLP/HTTP base URL such as `http://localhost:4318`) to export traces and logs, see [Observability](docs/architecture/observability.md).
 
 ## Checks
 
