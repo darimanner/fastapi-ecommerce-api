@@ -2388,15 +2388,15 @@ wheels = [
 
 [[package]]
 name = "starlette-compress"
-version = "3.0.2"
+version = "3.0.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "brotli" },
     { name = "starlette" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/98/f6/9e0b35b6668d917f307f1ce39afe9e40885db82842096cb7151cc2524c8d/starlette_compress-3.0.2.tar.gz", hash = "sha256:0925610e71f48c8f77a3f8417df2bcc682a366153f223aa7cbeea655966e09c2", size = 30176, upload-time = "2026-12-09T14:00:02.525Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/09/f9/d4d13df69213efcc0efd6145fea6a9a3ed11b6af03c24aec403cca0fe683/starlette_compress-3.0.4.tar.gz", hash = "sha256:bf8ef7d5349be331705658b12ede5c5538bfe9f3729fab03084c4b27d5c97da3", size = 30350, upload-time = "2026-12-12T11:46:51.323Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/00/95/b48e8f0e23a9e7615e4ae7f0c0a765120df1c6562f044d83a40a8453eb7f/starlette_compress-3.0.2-py3-none-any.whl", hash = "sha256:258eacc6a7115bf03a58f15f8c16f09b65485f2c00e6eaee2aa84c45fbca2653", size = 19132, upload-time = "2026-12-09T14:00:01.258Z" },
+    { url = "https://files.pythonhosted.org/packages/92/eb/f10d1d93a108c21a198d5a3997b2aa97fd8e3f9a3d0b80f2971882b2527b/starlette_compress-3.0.4-py3-none-any.whl", hash = "sha256:223e449ff43520f670ebf94990f266a23f25996cd56b851dbeb52d006cb58477", size = 19131, upload-time = "2026-12-12T11:46:50.226Z" },
 ]
 
 [[package]]
