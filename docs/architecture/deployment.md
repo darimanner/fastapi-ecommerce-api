@@ -43,7 +43,7 @@ The app compresses text responses of 1000 bytes and more with `starlette-compres
 
 ## Docker Compose
 
-[`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profile `observability`, a local observability stack. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
+[`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profiles `observability` and `host-metrics`, a local observability stack and two host exporters. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
 
 | Service | Profile | Purpose | Published on the host (default) | Variable |
 |---------|---------|---------|---------------------------------|----------|
@@ -54,6 +54,8 @@ The app compresses text responses of 1000 bytes and more with `starlette-compres
 | `loki` | `observability` | logs | nothing | none |
 | `prometheus` | `observability` | metrics, scrapes `/metrics` of the app | `127.0.0.1:9090` | `PROMETHEUS_PORT` |
 | `grafana` | `observability` | dashboard with log and trace correlation | `127.0.0.1:3000` | `GRAFANA_PORT` |
+| `node-exporter` | `host-metrics` | CPU, memory, disk and load of the host | nothing | none |
+| `cadvisor` | `host-metrics` | CPU, memory and network per container | nothing | `CONTAINERD_SOCKET` (not a port) |
 
 Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails when one is not or when it has no variable. What each service does and how they are wired: [Observability](observability.md#the-local-stack).
 
@@ -62,6 +64,8 @@ Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails 
 | `make up` | `docker compose up -d --wait`: PostgreSQL and Redis |
 | `make obs-up` | `docker compose --profile observability up -d --wait`: the stack, and PostgreSQL and Redis if they are not running; returns when Prometheus and Grafana are healthy |
 | `make obs-down` | `docker compose rm --stop --force --volumes` on the five stack services: removes them and their data, PostgreSQL and Redis keep running |
+| `make host-metrics-up` | `docker compose --profile observability --profile host-metrics up -d --wait`: the stack plus the two exporters (Linux hosts; on Docker Desktop and OrbStack they see the VM), see [Host metrics](observability.md#host-metrics) |
+| `make host-metrics-down` | `docker compose rm --stop --force --volumes` on the two exporters: the stack keeps running |
 | `make down` | `docker compose --profile "*" down`: removes every container of the project, profile services included; the PostgreSQL volume stays |
 
 A plain `docker compose down` does not do this: it ignores services of profiles that are not active, so with the stack up it removed PostgreSQL and Redis and left the five stack containers running (Compose 5.5.0). That is why `make down` names every profile. Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.

@@ -1,4 +1,4 @@
-.PHONY: install up down obs-up obs-down migrate revision admin seed run worker scheduler test check audit
+.PHONY: install up down obs-up obs-down host-metrics-up host-metrics-down migrate revision admin seed run worker scheduler test check audit
 
 install:
 	uv sync
@@ -17,6 +17,14 @@ obs-up:
 # Keeps postgres and redis running; `make down` removes everything, profile services included.
 obs-down:
 	docker compose rm --stop --force --volumes otel-collector tempo loki prometheus grafana
+
+# The exporters need Prometheus and Grafana, so both profiles start. Linux hosts only (see compose.yaml).
+host-metrics-up:
+	docker compose --profile observability --profile host-metrics up -d --wait
+
+# Keeps the observability stack running.
+host-metrics-down:
+	docker compose rm --stop --force --volumes node-exporter cadvisor
 
 migrate:
 	uv run alembic upgrade head

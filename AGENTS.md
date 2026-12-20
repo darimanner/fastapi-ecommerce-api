@@ -9,6 +9,8 @@ make install   # uv sync + pre-commit hooks
 make up        # PostgreSQL and Redis in Docker
 make obs-up    # observability stack (collector, Tempo, Loki, Prometheus, Grafana); export with TELEMETRY__ENDPOINT=http://localhost:4318
 make obs-down  # removes only the stack, PostgreSQL and Redis keep running
+make host-metrics-up    # the stack plus node-exporter and cAdvisor (Linux hosts; elsewhere they see the VM)
+make host-metrics-down  # removes only the two exporters
 make migrate   # alembic upgrade head
 make run       # dev server on http://127.0.0.1:8000
 make worker    # Taskiq worker (runs the expiry sweep); needs Redis
