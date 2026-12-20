@@ -7,3 +7,17 @@ scrape_configs:
     # The API runs on the host (make run), not in compose; compose renders the target file from APP_PORT.
     file_sd_configs:
       - files: [/etc/prometheus/app-target.yml]
+
+  # DNS discovery on the service names: without the host-metrics profile the names do not
+  # resolve, so there are no targets and no permanently red rows.
+  - job_name: node-exporter
+    dns_sd_configs:
+      - names: [node-exporter]
+        type: A
+        port: 9100
+
+  - job_name: cadvisor
+    dns_sd_configs:
+      - names: [cadvisor]
+        type: A
+        port: 8080

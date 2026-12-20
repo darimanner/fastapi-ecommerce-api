@@ -1,13 +1,18 @@
 from pathlib import Path
 import re
+import shutil
+import subprocess
 from typing import Any
 
 import yaml
 
-COMPOSE = Path(__file__).parent.parent / "compose.yaml"
-MAKEFILE = Path(__file__).parent.parent / "Makefile"
-PROMETHEUS = Path(__file__).parent.parent / "observability" / "prometheus.yml"
+ROOT = Path(__file__).parent.parent
+COMPOSE = ROOT / "compose.yaml"
+MAKEFILE = ROOT / "Makefile"
+PROMETHEUS = ROOT / "observability" / "prometheus.yml"
 OBSERVABILITY = {"otel-collector", "tempo", "loki", "prometheus", "grafana"}
+HOST_METRICS = {"node-exporter", "cadvisor"}
+READ_ONLY_MOUNT = re.compile(r"/\S*:/\S+:ro(,rslave)?")
 # APP_PORT is not published by compose: `make run` listens on it, Prometheus scrapes it.
 PORT_VARIABLES = {
     "POSTGRES_PORT": 5432,
@@ -29,21 +34,57 @@ def test_default_profile_runs_only_the_dependencies() -> None:
     assert default == {"postgres", "redis"}
 
 
-def test_observability_services_are_profile_only() -> None:
-    services = _services()
-    profiled = {
-        name
-        for name, service in services.items()
-        if service.get("profiles") == ["observability"]
-    }
-    other_profiles = {
-        name
-        for name, service in services.items()
-        if service.get("profiles") not in (None, ["observability"])
+def test_each_profile_holds_exactly_its_services() -> None:
+    by_profile: dict[tuple[str, ...], set[str]] = {}
+    for name, service in _services().items():
+        by_profile.setdefault(tuple(service.get("profiles", ())), set()).add(name)
+
+    assert by_profile == {
+        (): {"postgres", "redis"},
+        ("observability",): OBSERVABILITY,
+        ("host-metrics",): HOST_METRICS,
     }
 
-    assert profiled == OBSERVABILITY
-    assert not other_profiles
+
+def test_host_metrics_exporters_publish_nothing_and_mount_read_only() -> None:
+    services = _services()
+
+    for name in HOST_METRICS:
+        # Prometheus reaches them over the compose network; a port would expose the host.
+        assert "ports" not in services[name], name
+        # :ro protects the host's files, not the Docker API behind docker.sock.
+        mounts = [str(volume) for volume in services[name]["volumes"]]
+        assert mounts, name
+        assert all(READ_ONLY_MOUNT.fullmatch(mount) for mount in mounts), name
+
+
+def test_prometheus_finds_the_exporters_by_service_name() -> None:
+    jobs = {
+        job["job_name"]: job
+        for job in yaml.safe_load(PROMETHEUS.read_text())["scrape_configs"]
+    }
+
+    # Names that do not resolve (profile off) give no targets, so no permanent DOWN rows.
+    for name, port in {"node-exporter": 9100, "cadvisor": 8080}.items():
+        (discovery,) = jobs[name]["dns_sd_configs"]
+        assert discovery == {"names": [name], "type": "A", "port": port}
+        assert "static_configs" not in jobs[name]
+
+
+def test_compose_renders_with_every_profile() -> None:
+    docker = shutil.which("docker")
+    assert docker
+    result = subprocess.run(  # noqa: S603
+        [docker, "compose", "--profile", "*", "config", "--services"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+
+    assert (
+        set(result.stdout.split()) == {"postgres", "redis"} | OBSERVABILITY | HOST_METRICS
+    )
 
 
 def test_published_ports_are_loopback_only_and_movable_by_env() -> None:
@@ -116,7 +157,16 @@ def test_images_have_an_explicit_tag_that_is_not_latest() -> None:
 
 
 def test_makefile_names_every_observability_service() -> None:
-    # obs-down lists the services; one it does not know would keep running after it.
+    # The down targets list the services; one they do not know would keep running.
     makefile = MAKEFILE.read_text()
 
-    assert {name for name in OBSERVABILITY if name not in makefile} == set()
+    assert {
+        name for name in OBSERVABILITY | HOST_METRICS if name not in makefile
+    } == set()
+
+
+def test_host_metrics_up_starts_both_profiles() -> None:
+    # Prometheus and Grafana, which use the exporters, are in the other profile.
+    makefile = MAKEFILE.read_text()
+
+    assert "--profile observability --profile host-metrics up -d --wait" in makefile
