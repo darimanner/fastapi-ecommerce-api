@@ -37,6 +37,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0009 - A custom sliding window rate limiter on Redis](0009-custom-sliding-window-rate-limiter.md)
 - [0010 - Prometheus metrics from our own ASGI middleware, scraped at /metrics](0010-prometheus-metrics-endpoint.md)
 - [0011 - Observability stack under a compose profile](0011-observability-stack-under-a-compose-profile.md)
+- [0012 - Host metrics under their own compose profile](0012-host-metrics-profile.md)
 
 ## Candidates
 

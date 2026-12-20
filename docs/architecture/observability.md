@@ -245,7 +245,7 @@ TELEMETRY__ENDPOINT=http://localhost:4318 make run     # the API, on the host
 TELEMETRY__ENDPOINT=http://localhost:4318 make worker  # optional: worker traces and logs
 ```
 
-Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce"; `http://localhost:3000` redirects there, because Grafana answers only to the host name `127.0.0.1`) and Prometheus at http://127.0.0.1:9090. These are the default ports: every host port has a variable (`GRAFANA_PORT`, `PROMETHEUS_PORT`, `OTLP_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, and `APP_PORT` for the dev server), see [Ports](deployment.md#ports). `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything.
+Instead of the variable, uncomment the `TELEMETRY__ENDPOINT` line in `.env` (it is in `.env.example`). The first `make obs-up` pulls the five images. Then open Grafana at http://127.0.0.1:3000 (the dashboard "E-commerce API" in the folder "E-commerce"; `http://localhost:3000` redirects there, because Grafana answers only to the host name `127.0.0.1`) and Prometheus at http://127.0.0.1:9090. These are the default ports: every host port has a variable (`GRAFANA_PORT`, `PROMETHEUS_PORT`, `OTLP_PORT`, `POSTGRES_PORT`, `REDIS_PORT`, and `APP_PORT` for the dev server), see [Ports](deployment.md#ports). `make obs-down` removes the five stack containers and keeps PostgreSQL and Redis; `make down` removes everything. `make host-metrics-up` adds two exporters on top of the stack, see [Host metrics](#host-metrics).
 
 The API runs on the host, so Prometheus (in a container) scrapes it at `host.docker.internal:8000/metrics` (the port is `APP_PORT`). That works with the default dev server on `127.0.0.1` on OrbStack. On Linux (run on Docker Engine 29.1.3) `host-gateway` is the address of `docker0` (`172.17.0.1` there), so a dev server on loopback leaves the target `down` with `connection refused`. `make run BIND_HOST=172.17.0.1` fixes it, and a request from the Mac hosting the VM to the VM's own network address on that port was refused (reaching `172.17.0.1` through a static route was not checked); `BIND_HOST=0.0.0.0` also works but the dev server and `/metrics` then answered the same request. A firewall that denies incoming traffic needs a rule for the compose network's subnet. Docker Desktop for Mac is not installed on the test machine and was not run. Details, the commands and what was not checked: [Deployment](deployment.md#docker-compose).
 
@@ -274,7 +274,7 @@ grafana --queries--> prometheus, tempo, loki
 - **Collector** (`observability/otel-collector.yaml`): receiver `otlp` (HTTP only, port 4318), processors `memory_limiter` (256 MiB) and `queue_batch`, exporters `otlp_grpc` to `tempo:4317` and `otlp_http` to `http://loki:3100/otlp`. It has no metrics pipeline. The app sees one endpoint, so a backend can be swapped in the collector without an app change.
 - **Loki** keeps `service_name` as the only index label. `trace_id`, `span_id`, `severity_text` and the event attributes (`request_id`, `path`, `status`, ...) are structured metadata, the log body is the event text (`request.completed`). Nothing else is indexed.
 - **Tempo** publishes nothing, so only the collector and Grafana reach it. It runs without Kafka and without the metrics generator.
-- **Prometheus** keeps its data on a 256 MiB tmpfs and has one scrape job. The container has `extra_hosts: host.docker.internal:host-gateway`, so the name also resolves on Linux. The target (`host.docker.internal:${APP_PORT:-8000}`) is not in `prometheus.yml`, which cannot read variables: it is inline `configs` content in `compose.yaml` that `file_sd_configs` points at, and the service has a label with the `APP_PORT` value so that `make obs-up` recreates Prometheus when the port changes.
+- **Prometheus** keeps its data on a 256 MiB tmpfs and has one scrape job for the app (two more find the exporters of the `host-metrics` profile). The container has `extra_hosts: host.docker.internal:host-gateway`, so the name also resolves on Linux. The target (`host.docker.internal:${APP_PORT:-8000}`) is not in `prometheus.yml`, which cannot read variables: it is inline `configs` content in `compose.yaml` that `file_sd_configs` points at, and the service has a label with the `APP_PORT` value so that `make obs-up` recreates Prometheus when the port changes.
 - **Grafana** gets anonymous access with the Admin role, the login form off and sign-up off, on a port that is bound to loopback only, and it answers only to the host name `127.0.0.1` (`GF_SERVER_DOMAIN` with `GF_SERVER_ENFORCE_DOMAIN`; other names get a redirect, except `/api/health`, which answers 200 to any name). It is for local use, see [Security](security.md#local-observability-stack).
 - Healthchecks exist for Prometheus and Grafana only: the other images have no shell. `make obs-up` therefore waits for those two, but it cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
 
@@ -300,6 +300,33 @@ Things to know when reading it:
 - `tests/test_dashboard.py` checks the metric names, label names and datasource uids of the dashboard; what the panels show was checked live against the running stack, with and without traffic.
 - A flat zero can also mean that the app is not being scraped. With the target down, the 429 panel shows 0 (`or vector(0)`), "Orders created in range" shows 0 and the 5xx ratio says "no traffic"; no panel shows `up`. Check Prometheus under Status, Targets (http://127.0.0.1:9090/targets).
 - The dashboard is provisioned from the JSON file and cannot be saved from the UI. A running Grafana picks up an edited dashboard JSON in about 10 s. After changing any other file under `observability/`, run `make obs-down && make obs-up`: that was measured for the dashboard provider file, which is read when Grafana starts; that the datasource provisioning and the collector, Tempo, Loki and Prometheus configs are also read only at start is reasoned, not run.
+
+### Host metrics
+
+> Status: implemented. Run on OrbStack only, where both exporters see the Linux VM; not run on a Linux host.
+
+The profile `host-metrics` adds two exporters to the stack. It is not started by `make up` or `make obs-up`.
+
+```bash
+make host-metrics-up    # the stack and the two exporters; returns when all are healthy
+make host-metrics-down  # removes only the two exporters, the stack keeps running
+```
+
+| Service | Image | Role | Published |
+|---------|-------|------|-----------|
+| `node-exporter` | `quay.io/prometheus/node-exporter:v1.13.1` | CPU, load, memory, filesystems and disk I/O of the host; `pid: host` and `/` mounted read-only at `/host` with `--path.rootfs=/host` | nothing |
+| `cadvisor` | `ghcr.io/google/cadvisor:v0.61.1` | CPU, memory and network of every Docker container; mounts `/`, `/var/run`, `/sys` and `/var/lib/docker` read-only, collects every 15 s instead of every second, Docker containers only, no container labels as metric labels | nothing |
+
+Prometheus scrapes both over the compose network (jobs `node-exporter` on port 9100 and `cadvisor` on 8080). The jobs use DNS discovery on the service names, so while the profile is off the names do not resolve: there are no targets and no permanently red rows. After `make host-metrics-down` the Targets page lists only `ecommerce-api`, and Prometheus logged no DNS error. The dashboard `host.json` (uid `host`, title "Host", folder "E-commerce") has a Host row (CPU usage, load average against the core count, memory used and total, disk usage by device, disk throughput) and a Containers row (CPU, memory, network received and sent, per container name). `tests/test_dashboard.py` checks its series and label names against the list of series that were queried on the running exporters; all 14 queries returned data on the running stack and the dashboard was opened in Grafana.
+
+Things to know:
+
+- **Linux hosts only in practice.** On Docker Desktop and OrbStack the exporters see the Linux VM that runs Docker, not the Mac: its cores, memory and disks. That is how it was run here.
+- **No host-wide network panel.** node-exporter runs on the compose network, so `node_network_*` describes its own interface: the query returned two interfaces, its `eth0` and `lo`. Upstream runs it with `network_mode: host` for host traffic, which would mean either a port on the host or a scrape through `host.docker.internal` (on OrbStack that name is the Mac, not the VM), so the profile does without. Network is charted per container from cAdvisor; a container on the host network, or one that shares another's network, reports nothing.
+- **cAdvisor needs the containerd socket.** Since 0.61 its Docker support registers only when it reaches containerd, at `/run/containerd/containerd.sock` by default. With the containerd that dockerd runs itself (OrbStack, Docker Desktop) that socket does not exist: the log says `Registration of the docker container factory failed`, and every series has an empty `name`, so the container panels are empty. `CONTAINERD_SOCKET=/var/run/docker/containerd/containerd.sock` fixes it (set in the shell or `.env`; on OrbStack 9 named containers appeared). The default path, for a host with its own containerd service, was not run on a Linux host.
+- **The mount of `/var/run` reaches the Docker API.** `:ro` limits writes to files, not what a client does through `docker.sock`. See [Security](security.md#local-observability-stack).
+- **The filesystem panel is per device.** On OrbStack no mount point is `/` (22 mounts, 6 of them on `/dev/vdb1`), so mounts of one device are folded into one series and `tmpfs` is left out. That device list differs on a real Linux host, where the panel was not seen.
+- **Prometheus must be restarted for the new jobs** (`docker compose restart prometheus`) when it was started before this profile existed: its config is a file that Prometheus reads at start.
 
 ### Outages and restarts
 
