@@ -12,6 +12,7 @@ from ecommerce.config.settings import Rate, RateLimitSettings, load_settings
     [
         ("LOGGER__LEVEL", "LOUD"),
         ("DATABASE__URL", "postgresql://u:p@localhost/db"),
+        ("DATABASE__MIGRATION_URL", "postgresql://u:p@localhost/db"),
         ("CATALOG__MAX_CATEGORY_DEPTH", "0"),
         ("REDIS__URL", "http://localhost:6379"),
         ("AUTH__SECRET_KEY", "x" * 31),

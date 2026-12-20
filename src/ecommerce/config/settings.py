@@ -39,10 +39,19 @@ class TelemetrySettings(BaseModel):
         return self.endpoint is not None
 
 
+AsyncpgDsn = Annotated[
+    PostgresDsn, UrlConstraints(allowed_schemes=["postgresql+asyncpg"])
+]
+
+
 class DatabaseSettings(BaseModel):
-    url: Annotated[PostgresDsn, UrlConstraints(allowed_schemes=["postgresql+asyncpg"])]
-    # Per process, and the defaults are SQLAlchemy's own. Sum of the sizes over every
-    # API, worker and scheduler process must stay below the server's max_connections.
+    url: AsyncpgDsn
+    # Migrations connect here when set: a transaction pooler in front of `url` is not
+    # meant for DDL, so point this at PostgreSQL itself. Unset means migrations use `url`.
+    migration_url: Annotated[AsyncpgDsn | None, BeforeValidator(_empty_is_none)] = None
+    # Per process, and the defaults are SQLAlchemy's own. The sum over every API, worker
+    # and scheduler process must stay below the server's max_connections, or below
+    # PgBouncer's max_client_conn when one sits in front.
     pool_size: int = Field(5, ge=1)
     max_overflow: int = Field(10, ge=0)
     pool_timeout: float = Field(30, gt=0)  # seconds to wait for a free connection
