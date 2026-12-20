@@ -1,5 +1,6 @@
 # The observability stack sits behind the "observability" profile so that a plain
 # `docker compose up` still starts only postgres and redis. `make obs-up` adds the rest.
+# The host-metrics profile adds node-exporter and cAdvisor on top of it: `make host-metrics-up`.
 services:
   postgres:
     image: postgres:18-alpine
@@ -102,6 +103,37 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # Linux hosts only: on Docker Desktop or OrbStack both exporters see the Linux VM, not the Mac.
+  # Neither publishes a port: Prometheus scrapes them over the compose network.
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.13.1
+    profiles: [host-metrics]
+    command: ["--path.rootfs=/host"]
+    pid: host
+    volumes:
+      - /:/host:ro,rslave
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9100/"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  cadvisor:
+    image: ghcr.io/google/cadvisor:v0.61.1
+    profiles: [host-metrics]
+    # The 1 s default housekeeping costs a core of CPU; a scrape comes every 15 s anyway.
+    # Without a reachable containerd socket cAdvisor drops the Docker factory: no container names.
+    command:
+      - --housekeeping_interval=15s
+      - --docker_only=true
+      - --store_container_labels=false
+      - --containerd=${CONTAINERD_SOCKET:-/run/containerd/containerd.sock}
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
 
 # Inline content is interpolated, so the scrape target follows APP_PORT (prometheus.yml cannot).
 configs:
