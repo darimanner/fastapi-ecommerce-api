@@ -27,6 +27,7 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    # No publication date for quay.io and ghcr.io images, so the cooldown skips them.
     cooldown:
       default-days: 7
     groups:

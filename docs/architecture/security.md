@@ -220,6 +220,8 @@ CI runs `make audit`, which exports the locked runtime dependencies (`uv export 
 
 Dependabot opens the update PRs. `.github/dependabot.yml` sets weekly version updates for the `uv`, `github-actions` and `docker-compose` (the image tags in `compose.yaml`) ecosystems, minor and patch updates grouped per ecosystem, and a 7-day cooldown: a release younger than a week is not proposed, which is the main defense against a hijacked release. Security updates bypass the cooldown and are switched on in the repository settings, not in the file.
 
+Two limits of the `docker-compose` ecosystem, seen in its first real run: it has no registry publication date for images on quay.io and ghcr.io (`node-exporter` and `cadvisor`), so for those two the cooldown does nothing and a fresh release can be proposed at once, to be checked by hand; and it only compares tags with the same suffix, so the PgBouncer tag `v1.26.2-p0` moves to `v1.26.3-p0` but a `-p1` rebuild is not proposed. The base images in the `Dockerfile` are not watched at all (no `docker` ecosystem entry).
+
 Vulnerabilities in this project itself are reported privately, see [SECURITY.md](../../SECURITY.md).
 
 ## Audit Trail
