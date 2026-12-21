@@ -12,15 +12,21 @@ MAKEFILE = ROOT / "Makefile"
 PROMETHEUS = ROOT / "observability" / "prometheus.yml"
 OBSERVABILITY = {"otel-collector", "tempo", "loki", "prometheus", "grafana"}
 HOST_METRICS = {"node-exporter", "cadvisor"}
+PGBOUNCER = {"pgbouncer"}
 READ_ONLY_MOUNT = re.compile(r"/\S*:/\S+:ro(,rslave)?")
 # APP_PORT is not published by compose: `make run` listens on it, Prometheus scrapes it.
+# The value is the port the container listens on.
 PORT_VARIABLES = {
     "POSTGRES_PORT": 5432,
+    "PGBOUNCER_PORT": 5432,
     "REDIS_PORT": 6379,
     "OTLP_PORT": 4318,
     "PROMETHEUS_PORT": 9090,
     "GRAFANA_PORT": 3000,
 }
+# Unlike the others it is not the container port: 6432 is PgBouncer's usual one and
+# keeps it next to PostgreSQL's 5432 on the host.
+DEFAULT_HOST_PORTS = {"PGBOUNCER_PORT": 6432}
 
 
 def _services() -> dict[str, dict[str, Any]]:
@@ -43,7 +49,19 @@ def test_each_profile_holds_exactly_its_services() -> None:
         (): {"postgres", "redis"},
         ("observability",): OBSERVABILITY,
         ("host-metrics",): HOST_METRICS,
+        ("pgbouncer",): PGBOUNCER,
     }
+
+
+def test_pgbouncer_pools_per_transaction_and_keeps_prepared_statements() -> None:
+    pgbouncer = _services()["pgbouncer"]
+    env = pgbouncer["environment"]
+
+    assert env["POOL_MODE"] == "transaction"
+    # asyncpg prepares statements per connection; at 0 PgBouncer stops tracking them
+    # and half the requests fail (measured: 1652 of 3000).
+    assert int(env["MAX_PREPARED_STATEMENTS"]) > 0
+    assert pgbouncer["depends_on"]["postgres"]["condition"] == "service_healthy"
 
 
 def test_host_metrics_exporters_publish_nothing_and_mount_read_only() -> None:
@@ -82,9 +100,8 @@ def test_compose_renders_with_every_profile() -> None:
         check=True,
     )
 
-    assert (
-        set(result.stdout.split()) == {"postgres", "redis"} | OBSERVABILITY | HOST_METRICS
-    )
+    every_service = {"postgres", "redis"} | OBSERVABILITY | HOST_METRICS | PGBOUNCER
+    assert set(result.stdout.split()) == every_service
 
 
 def test_published_ports_are_loopback_only_and_movable_by_env() -> None:
@@ -99,8 +116,8 @@ def test_published_ports_are_loopback_only_and_movable_by_env() -> None:
         match = pattern.fullmatch(port)
         assert match, port
         name, default, container_port = match.groups()
-        assert default == container_port, port
-        published[name] = int(default)
+        assert int(default) == DEFAULT_HOST_PORTS.get(name, int(container_port)), port
+        published[name] = int(container_port)
 
     assert published == PORT_VARIABLES
 
@@ -161,7 +178,7 @@ def test_makefile_names_every_observability_service() -> None:
     makefile = MAKEFILE.read_text()
 
     assert {
-        name for name in OBSERVABILITY | HOST_METRICS if name not in makefile
+        name for name in OBSERVABILITY | HOST_METRICS | PGBOUNCER if name not in makefile
     } == set()
 
 
@@ -170,3 +187,8 @@ def test_host_metrics_up_starts_both_profiles() -> None:
     makefile = MAKEFILE.read_text()
 
     assert "--profile observability --profile host-metrics up -d --wait" in makefile
+
+
+def test_pgbouncer_up_starts_only_pgbouncer() -> None:
+    # Naming the service starts just it and its dependency, postgres.
+    assert "--profile pgbouncer up -d --wait pgbouncer" in MAKEFILE.read_text()

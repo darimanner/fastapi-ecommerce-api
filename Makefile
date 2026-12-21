@@ -1,4 +1,4 @@
-.PHONY: install up down obs-up obs-down host-metrics-up host-metrics-down migrate revision admin seed run worker scheduler test check audit
+.PHONY: install up down obs-up obs-down host-metrics-up host-metrics-down pgbouncer-up pgbouncer-down migrate revision admin seed run worker scheduler test check audit
 
 install:
 	uv sync
@@ -25,6 +25,14 @@ host-metrics-up:
 # Keeps the observability stack running.
 host-metrics-down:
 	docker compose rm --stop --force --volumes node-exporter cadvisor
+
+# Optional, see docs/architecture/database.md: point DATABASE__URL at port 6432 afterwards.
+pgbouncer-up:
+	docker compose --profile pgbouncer up -d --wait pgbouncer
+
+# Keeps postgres and redis running.
+pgbouncer-down:
+	docker compose rm --stop --force --volumes pgbouncer
 
 migrate:
 	uv run alembic upgrade head
