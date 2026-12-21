@@ -37,7 +37,7 @@ An optional compose profile, `pgbouncer`: `edoburu/pgbouncer:v1.26.2-p0` in tran
 - The working configuration, and the reason for each setting, is kept as code with a test, not as prose.
 
 **Negative:**
-- No official image exists. The community one is pinned by tag, and `v1.26.2-p0` was 4 days old when pinned, inside the 7 day rule used for dependencies. It is the build of 1.26.2, which fixes 9 CVEs (several allow an unauthenticated crash or hang) that `v1.26.1-p0` still has. Dependabot's `docker-compose` ecosystem watches the tag, with the same 7 day cooldown.
+- No official image exists. The community one is pinned by tag, and `v1.26.2-p0` was 4 days old when pinned, inside the 7 day rule used for dependencies. It is the build of 1.26.2, which fixes 9 CVEs (several allow an unauthenticated crash or hang) that `v1.26.1-p0` still has. Dependabot's `docker-compose` ecosystem watches the tag, with the same 7 day cooldown (Docker Hub gives it the publication date), but it only proposes tags with the same suffix, so a `-p1` rebuild of the same version has to be spotted by hand.
 - Session-level features do not work in transaction mode (session advisory locks, `LISTEN`, `SET`). The only lock in `src` is `pg_advisory_xact_lock`, which is transaction-level.
 - A single-threaded PgBouncer is a new ceiling at high request rates; it was not loaded that far.
 - PostgreSQL running out of connections is answered with 503 (it was a 500 when this was measured). PgBouncer's own limits (`max_client_conn`, `query_wait_timeout`) and the pool's `pool_timeout` are not mapped and still give 500.
