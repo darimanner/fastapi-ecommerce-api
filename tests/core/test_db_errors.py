@@ -4,9 +4,15 @@ import uuid
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 import pytest
-from sqlalchemy import Update, delete, insert, select, update
+from sqlalchemy import Update, delete, insert, select, text, update
+from sqlalchemy.engine import make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,
+)
 
 from ecommerce.core.exceptions.base import AppError
 from ecommerce.core.exceptions.db import map_integrity_error, map_transient_error
@@ -206,6 +212,50 @@ async def test_serialization_failure_is_a_retryable_409(engine: AsyncEngine) -> 
     assert error is not None
     assert error.status_code == 409
     assert error.detail == "Concurrent update, please retry"
+
+
+async def refused_for_connection_limit(
+    engine: AsyncEngine, postgres_url: str
+) -> DBAPIError:
+    """A role limited to one connection is refused a second one, like max_connections."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("create role limited_role login password 'pw' connection limit 1")
+        )
+    limited = create_async_engine(
+        make_url(postgres_url).set(username="limited_role", password="pw")  # noqa: S106
+    )
+    try:
+        async with limited.connect():
+            with pytest.raises(DBAPIError) as caught:
+                await limited.connect().start()
+    finally:
+        await limited.dispose()
+        async with engine.begin() as conn:
+            await conn.execute(text("drop role limited_role"))
+    return caught.value
+
+
+async def test_no_free_connection_is_a_503(
+    engine: AsyncEngine, postgres_url: str
+) -> None:
+    captured = await refused_for_connection_limit(engine, postgres_url)
+    app = FastAPI()
+    register_exception_handlers(app)
+
+    @app.get("/boom")
+    async def boom() -> None:
+        raise captured
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://t") as c:
+        response = await c.get("/boom")
+
+    error = map_transient_error(captured)
+    assert error is not None
+    assert error.status_code == 503
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json()["detail"] == "Database is busy, please retry"
 
 
 async def test_other_database_errors_stay_500() -> None:

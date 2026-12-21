@@ -51,7 +51,8 @@ services:
       postgres:
         condition: service_healthy
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432"]
+      # Logs in through PgBouncer to postgres: pg_isready passes even with a wrong DB_PASSWORD.
+      test: ["CMD-SHELL", "PGPASSWORD=$$DB_PASSWORD psql -h 127.0.0.1 -U $$DB_USER -d $$DB_NAME -tAc 'select 1'"]
       interval: 5s
       timeout: 3s
       retries: 5

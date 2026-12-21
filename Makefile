@@ -26,7 +26,8 @@ host-metrics-up:
 host-metrics-down:
 	docker compose rm --stop --force --volumes node-exporter cadvisor
 
-# Optional, see docs/architecture/database.md: point DATABASE__URL at port 6432 afterwards.
+# Optional, see docs/architecture/database.md: afterwards point DATABASE__URL at port 6432
+# and DATABASE__MIGRATION_URL at 5432, or `make migrate` goes through the pooler too.
 pgbouncer-up:
 	docker compose --profile pgbouncer up -d --wait pgbouncer
 

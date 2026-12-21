@@ -194,7 +194,7 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 
 The profile `host-metrics` ([Host metrics](observability.md#host-metrics)) adds two containers with wide access to the host. Neither publishes a port, so only containers on the compose network (Prometheus, Grafana) reach them, and the test in `tests/test_compose.py` fails if a port appears or a mount is not read-only. But node-exporter mounts `/` and runs in the host's process namespace, and cAdvisor mounts `/`, `/var/run`, `/sys` and `/var/lib/docker`, all as upstream documents. Read-only limits writes to files, not what a client does through a socket: `/var/run` holds `docker.sock` and the containerd socket, and cAdvisor (root in its container) connects to them, which is the same access as root on the host. Both can read every file on the host, secrets included. Start the profile only on a machine where that is acceptable, never on a shared host.
 
-The profile `pgbouncer` ([Database](database.md#behind-pgbouncer-optional)) is a connection pooler for local use. It is published on `127.0.0.1` only, authenticates clients with SCRAM and carries the dev database login (`app`/`app`, as PostgreSQL itself) in its environment. The image is built by a community maintainer, not by the PgBouncer project, so it is a third-party binary in front of the database: pinned by tag, not by digest, and not scanned here. It has no TLS and no per-user setup, so it is not a production configuration.
+The profile `pgbouncer` ([Database](database.md#behind-pgbouncer-optional)) is a connection pooler for local use. It is published on `127.0.0.1` only, authenticates clients with SCRAM and carries the dev database login (`app`/`app`, as PostgreSQL itself) in its environment. The image is built by a community maintainer, not by the PgBouncer project, so it is a third-party binary in front of the database: pinned by tag, not by digest (Dependabot proposes newer tags), and not scanned here. It has no TLS and no per-user setup, so it is not a production configuration.
 
 ## Input Validation
 
@@ -218,7 +218,7 @@ The profile `pgbouncer` ([Database](database.md#behind-pgbouncer-optional)) is a
 
 CI runs `make audit`, which exports the locked runtime dependencies (`uv export --no-dev`) and checks them with `pip-audit` (version pinned in the `Makefile`) against the known-vulnerabilities databases; a finding fails the build. Dev tools are not audited by this step. `uv audit` would do the same without the export, but uv marks it experimental, so it is not used yet.
 
-Dependabot opens the update PRs. `.github/dependabot.yml` sets weekly version updates for the `uv` and `github-actions` ecosystems, minor and patch updates grouped per ecosystem, and a 7-day cooldown: a release younger than a week is not proposed, which is the main defense against a hijacked release. Security updates bypass the cooldown and are switched on in the repository settings, not in the file.
+Dependabot opens the update PRs. `.github/dependabot.yml` sets weekly version updates for the `uv`, `github-actions` and `docker-compose` (the image tags in `compose.yaml`) ecosystems, minor and patch updates grouped per ecosystem, and a 7-day cooldown: a release younger than a week is not proposed, which is the main defense against a hijacked release. Security updates bypass the cooldown and are switched on in the repository settings, not in the file.
 
 Vulnerabilities in this project itself are reported privately, see [SECURITY.md](../../SECURITY.md).
 
