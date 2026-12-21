@@ -11,6 +11,8 @@ make obs-up    # observability stack (collector, Tempo, Loki, Prometheus, Grafan
 make obs-down  # removes only the stack, PostgreSQL and Redis keep running
 make host-metrics-up    # the stack plus node-exporter and cAdvisor (Linux hosts; elsewhere they see the VM)
 make host-metrics-down  # removes only the two exporters
+make pgbouncer-up       # optional PgBouncer on 6432; DATABASE__URL to it, DATABASE__MIGRATION_URL stays on PostgreSQL
+make pgbouncer-down     # removes only PgBouncer
 make migrate   # alembic upgrade head
 make run       # dev server on http://127.0.0.1:8000
 make worker    # Taskiq worker (runs the expiry sweep); needs Redis

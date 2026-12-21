@@ -43,12 +43,13 @@ The app compresses text responses of 1000 bytes and more with `starlette-compres
 
 ## Docker Compose
 
-[`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profiles `observability` and `host-metrics`, a local observability stack and two host exporters. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
+[`compose.yaml`](../../compose.yaml) runs the dependencies for local development, and, under the profiles `observability`, `host-metrics` and `pgbouncer`, a local observability stack, two host exporters and a connection pooler. The default start is unchanged: `make up` and `docker compose up` start PostgreSQL and Redis and nothing else.
 
 | Service | Profile | Purpose | Published on the host (default) | Variable |
 |---------|---------|---------|---------------------------------|----------|
 | `postgres` | default | database | `127.0.0.1:5432` | `POSTGRES_PORT` |
 | `redis` | default | cache, broker, rate limiter | `127.0.0.1:6379` | `REDIS_PORT` |
+| `pgbouncer` | `pgbouncer` | transaction pooling in front of `postgres`, see [Database](database.md#behind-pgbouncer-optional) | `127.0.0.1:6432` (5432 inside) | `PGBOUNCER_PORT` |
 | `otel-collector` | `observability` | receives OTLP/HTTP traces and logs from the app, forwards them to Tempo and Loki | `127.0.0.1:4318` | `OTLP_PORT` |
 | `tempo` | `observability` | traces | nothing | none |
 | `loki` | `observability` | logs | nothing | none |
@@ -66,6 +67,8 @@ Every published port is bound to `127.0.0.1`, and `tests/test_compose.py` fails 
 | `make obs-down` | `docker compose rm --stop --force --volumes` on the five stack services: removes them and their data, PostgreSQL and Redis keep running |
 | `make host-metrics-up` | `docker compose --profile observability --profile host-metrics up -d --wait`: the stack plus the two exporters (Linux hosts; on Docker Desktop and OrbStack they see the VM), see [Host metrics](observability.md#host-metrics) |
 | `make host-metrics-down` | `docker compose rm --stop --force --volumes` on the two exporters: the stack keeps running |
+| `make pgbouncer-up` | `docker compose --profile pgbouncer up -d --wait pgbouncer`: PgBouncer, and PostgreSQL if it is not running; the app then needs `DATABASE__URL` on port 6432 and `DATABASE__MIGRATION_URL` on 5432 |
+| `make pgbouncer-down` | `docker compose rm --stop --force --volumes pgbouncer`: PostgreSQL and Redis keep running |
 | `make down` | `docker compose --profile "*" down`: removes every container of the project, profile services included; the PostgreSQL volume stays |
 
 A plain `docker compose down` does not do this: it ignores services of profiles that are not active, so with the stack up it removed PostgreSQL and Redis and left the five stack containers running (Compose 5.5.0). That is why `make down` names every profile. Only Prometheus and Grafana have healthchecks (the other images have no shell), so `make obs-up` cannot see a collector, Tempo or Loki that exits right after the start; `docker compose --profile observability ps` shows it.
@@ -92,7 +95,7 @@ The stack keeps no data across a removal: there are no named volumes, Prometheus
 
 ### Ports
 
-A variable changes only the host side of its port (`127.0.0.1:${GRAFANA_PORT:-3000}:3000`); the container side and the loopback binding stay. A sixth variable, `APP_PORT` (default 8000), is the port of the dev server on the host, which Prometheus scrapes. Set them in the shell or in `.env`: Docker Compose reads both, but `make` does not read `.env`, so `APP_PORT` has to reach make on its own, on the command line (`make run APP_PORT=8001`) or from the shell (`export APP_PORT=8001`, which compose and make both read). If compose and make get different values, Prometheus scrapes the wrong port and the target shows `down`. `DATABASE__URL` and `REDIS__URL` do not follow `POSTGRES_PORT` and `REDIS_PORT`, and `TELEMETRY__ENDPOINT` does not follow `OTLP_PORT`: change them by hand to the same port. An endpoint on the wrong port does not fail requests; the export fails, as with a dead collector (see [Dead collector and shutdown](observability.md#dead-collector-and-shutdown)).
+A variable changes only the host side of its port (`127.0.0.1:${GRAFANA_PORT:-3000}:3000`); the container side and the loopback binding stay. `PGBOUNCER_PORT` is the one default that is not the container's port (6432 on the host, 5432 inside), so that it sits next to PostgreSQL's 5432. A seventh variable, `APP_PORT` (default 8000), is the port of the dev server on the host, which Prometheus scrapes. Set them in the shell or in `.env`: Docker Compose reads both, but `make` does not read `.env`, so `APP_PORT` has to reach make on its own, on the command line (`make run APP_PORT=8001`) or from the shell (`export APP_PORT=8001`, which compose and make both read). If compose and make get different values, Prometheus scrapes the wrong port and the target shows `down`. `DATABASE__URL` and `REDIS__URL` do not follow `POSTGRES_PORT` and `REDIS_PORT`, and `TELEMETRY__ENDPOINT` does not follow `OTLP_PORT`: change them by hand to the same port. An endpoint on the wrong port does not fail requests; the export fails, as with a dead collector (see [Dead collector and shutdown](observability.md#dead-collector-and-shutdown)).
 
 Changing `APP_PORT` while the stack is up and running `make obs-up` recreates Prometheus: the scrape target is inline `configs` content, which Compose does not hash, so the service carries the value as a label to make `up` notice. The first `make obs-up` after upgrading to this version should recreate Prometheus once, because the label is new; that is expected from how the hash works and was not run on a stack started before the label. Inline `configs.content` needs Docker Compose 2.23.1 or newer (the Compose file reference for `configs` says it was introduced in that version); it was not run on an older version (the runs used Compose 5.5.0 and 2.40.3). `GRAFANA_PORT` also sets Grafana's root URL, so `http://localhost:GRAFANA_PORT` redirects to `http://127.0.0.1:GRAFANA_PORT`.
 
@@ -178,4 +181,5 @@ Guidance for a deployment that does not exist yet; nothing here is automated.
 - The app is stateless: scale horizontally by adding pods
 - Sticky sessions are not needed (stateless JWT)
 - DB: vertical scale + read replicas (*design only*: the app has one engine and one URL, with no read/write routing)
+- DB connections: each process holds its own pool, so many processes can exhaust `max_connections`. Lower `DATABASE__POOL_SIZE` first; past that, PgBouncer in transaction mode caps them (the optional `pgbouncer` profile, measured in [ADR-0013](../adr/0013-pgbouncer-optional-profile.md); no deployment of it exists beyond the local compose file)
 - Background workers: a separate deployment, scaled by queue depth; the scheduler is a separate deployment pinned to one replica

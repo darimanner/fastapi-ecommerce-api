@@ -14,10 +14,12 @@ import_all_models()
 logging.basicConfig(format="%(levelname)s [%(name)s] %(message)s")
 logging.getLogger("alembic").setLevel(logging.INFO)
 
+URL = str(settings.database.migration_url or settings.database.url)
+
 
 def run_offline() -> None:
     context.configure(
-        url=str(settings.database.url),
+        url=URL,
         target_metadata=Base.metadata,
         literal_binds=True,
         dialect_opts={"paramstyle": "named"},
@@ -33,7 +35,7 @@ def run_with(connection: Connection) -> None:
 
 
 async def run_online() -> None:
-    engine = create_async_engine(str(settings.database.url), poolclass=pool.NullPool)
+    engine = create_async_engine(URL, poolclass=pool.NullPool)
     async with engine.connect() as connection:
         await connection.run_sync(run_with)
     await engine.dispose()
