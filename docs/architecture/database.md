@@ -160,7 +160,7 @@ How the Python pool behaves behind it:
 - The sizes mean something else: the sum of `pool_size + max_overflow` over all processes must stay below PgBouncer's `max_client_conn` (1000 in the profile, 100 is PgBouncer's own default), and `default_pool_size` below PostgreSQL's `max_connections`.
 - asyncpg prepares statements per connection (SQLAlchemy caches 100 per connection). In transaction mode that works only because PgBouncer tracks them: `max_prepared_statements` above 0, 200 in the profile. At 0, 1652 of 3000 requests failed. `tests/test_pgbouncer.py` runs a statement in two transactions on two server connections to keep it so.
 - Nothing session-level survives transaction pooling (session advisory locks, `LISTEN`, `SET`). The category guard uses `pg_advisory_xact_lock`, which lives in one transaction.
-- When PostgreSQL itself runs out of connections the app answers 500, not 503.
+- When PostgreSQL runs out of connections (SQLSTATE `53300`) the app answers 503, see [Error Handling](error-handling.md#database-errors). PgBouncer's own limits (`max_client_conn`, `query_wait_timeout`) are not mapped and still give 500.
 
 ## Repository
 

@@ -7,12 +7,15 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from ecommerce.core.exceptions.base import (
     AppError,
     ConflictError,
+    ServiceUnavailableError,
     ValidationFailedError,
 )
 
 KEY_COLUMNS = re.compile(r"Key \((.+?)\)=")
 # deadlock_detected, serialization_failure: Postgres aborted this side, a retry can pass.
 TRANSIENT_SQLSTATES = {"40P01", "40001"}
+# too_many_connections: the server, or a role limit, has no free connection slot.
+TOO_MANY_CONNECTIONS = "53300"
 
 
 def map_integrity_error(exc: IntegrityError) -> AppError:
@@ -24,10 +27,13 @@ def map_integrity_error(exc: IntegrityError) -> AppError:
 
 
 def map_transient_error(exc: DBAPIError) -> AppError | None:
-    """Turn a deadlock or serialization failure into a retryable 409, else None."""
+    """Map deadlock and serialization failures to 409, no free connection to 503."""
     cause: Any = getattr(exc.orig, "__cause__", None)
-    if getattr(cause, "sqlstate", None) in TRANSIENT_SQLSTATES:
+    sqlstate = getattr(cause, "sqlstate", None)
+    if sqlstate in TRANSIENT_SQLSTATES:
         return ConflictError("Concurrent update, please retry")
+    if sqlstate == TOO_MANY_CONNECTIONS:
+        return ServiceUnavailableError("Database is busy, please retry")
     return None
 
 

@@ -13,7 +13,7 @@ Setup: the repo's image on the compose network (no published-port hop to Postgre
 |---|---|---|---|---|
 | 4 | direct | 450, 403 / 329, 338 | 20 to 23 | 0 |
 | 4 | PgBouncer | 433, 348 / 304, 320 | 19 to 20 | 0 |
-| 24 | direct | 302 / 288, 312 | 59 at 50 clients, 83 to 89 at 200 | 30 times `FATAL: sorry, too many clients already`, returned as HTTP 500 |
+| 24 | direct | 302 / 288, 312 | 59 at 50 clients, 83 to 89 at 200 | 30 times `FATAL: sorry, too many clients already`, returned as HTTP 500 at the time |
 | 24 | PgBouncer | 359 / 294 | 16 to 20 | 0 |
 
 - With 4 workers a pooler saves nothing: queries are short, so each worker only ever holds its own 5 connections (20 in total), and PgBouncer's pool is the same size. It cost about 7 to 9% of the throughput in the paired runs; later runs were noisier.
@@ -40,7 +40,7 @@ An optional compose profile, `pgbouncer`: `edoburu/pgbouncer:v1.26.2-p0` in tran
 - No official image exists. The community one is pinned by tag, and `v1.26.2-p0` was 4 days old when pinned, inside the 7 day rule used for dependencies. It is the build of 1.26.2, which fixes 9 CVEs (several allow an unauthenticated crash or hang) that `v1.26.1-p0` still has. Dependabot here covers uv and GitHub Actions, not compose images, so the tag is bumped by hand.
 - Session-level features do not work in transaction mode (session advisory locks, `LISTEN`, `SET`). The only lock in `src` is `pg_advisory_xact_lock`, which is transaction-level.
 - A single-threaded PgBouncer is a new ceiling at high request rates; it was not loaded that far.
-- When connections run out the app answers HTTP 500, not 503: the error is not mapped as transient. Not changed here.
+- PostgreSQL running out of connections is answered with 503 (it was a 500 when this was measured). PgBouncer's own limits (`max_client_conn`, `query_wait_timeout`) and the pool's `pool_timeout` are not mapped and still give 500.
 - Not run at production scale or on a Linux host.
 
 **Neutral:**
