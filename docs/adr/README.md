@@ -38,6 +38,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0010 - Prometheus metrics from our own ASGI middleware, scraped at /metrics](0010-prometheus-metrics-endpoint.md)
 - [0011 - Observability stack under a compose profile](0011-observability-stack-under-a-compose-profile.md)
 - [0012 - Host metrics under their own compose profile](0012-host-metrics-profile.md)
+- [0013 - PgBouncer as an optional compose profile](0013-pgbouncer-optional-profile.md)
 
 ## Candidates
 

@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep. Not built: the soft delete, audit and versioned mixins; their sections describe a design.
+Implemented: `Base` with the naming convention, sessions, `TimestampMixin`, `UUIDPrimaryKeyMixin`, the generic repository, Unit of Work, pagination, database error mapping, the category tree queries, the product listing query, and the cart tables with their upserts (one cart per user, one line per variant), and the order tables with the checkout reservation, the status changes and the expiry sweep, and an optional PgBouncer compose profile. Not built: the soft delete, audit and versioned mixins; their sections describe a design.
 
 ## Base & Naming Convention
 
@@ -141,7 +141,26 @@ Important:
 
 - `expire_on_commit=False` is critical for async, otherwise reading attributes after a commit triggers implicit IO
 - `pool_pre_ping=True` checks the connection before use (protection against closed connections)
-- The pool is per process: `DATABASE__POOL_SIZE`, `DATABASE__MAX_OVERFLOW` and `DATABASE__POOL_TIMEOUT` default to SQLAlchemy's 5, 10 and 30 seconds. Every API process, the worker and the scheduler each hold their own pool, so their `pool_size + max_overflow` summed must stay below the PostgreSQL `max_connections` (100 by default)
+- The pool is per process: `DATABASE__POOL_SIZE`, `DATABASE__MAX_OVERFLOW` and `DATABASE__POOL_TIMEOUT` default to SQLAlchemy's 5, 10 and 30 seconds. Every API process, the worker and the scheduler each hold their own pool, so their `pool_size + max_overflow` summed must stay below the PostgreSQL `max_connections` (100 by default), or below PgBouncer's `max_client_conn` when one sits in front
+
+### Behind PgBouncer (optional)
+
+`make pgbouncer-up` starts PgBouncer next to PostgreSQL (profile `pgbouncer`, [ADR-0013](../adr/0013-pgbouncer-optional-profile.md)). Nothing uses it by default. To use it, point the app at port 6432 and keep migrations on PostgreSQL:
+
+```bash
+DATABASE__URL=postgresql+asyncpg://app:app@localhost:6432/app
+DATABASE__MIGRATION_URL=postgresql+asyncpg://app:app@localhost:5432/app
+```
+
+It pays off with many processes, not with a few: with 4 API workers the direct path held 20 to 23 PostgreSQL connections and PgBouncer 19 to 20, at 7 to 9% less throughput; with 24 workers the direct path reached 59 to 89 and failed with `too many clients`, PgBouncer stayed at 16 to 20. Lowering `DATABASE__POOL_SIZE` is the first thing to try.
+
+How the Python pool behaves behind it:
+
+- The pool stays (`QueuePool`, `pool_pre_ping`). Its connections now go to PgBouncer, which is cheap to hold; PgBouncer's `default_pool_size` (20) is what reaches PostgreSQL. `NullPool`, the usual advice for PgBouncer, lost about 25% of the throughput at 50 clients because every request opens a connection.
+- The sizes mean something else: the sum of `pool_size + max_overflow` over all processes must stay below PgBouncer's `max_client_conn` (1000 in the profile, 100 is PgBouncer's own default), and `default_pool_size` below PostgreSQL's `max_connections`.
+- asyncpg prepares statements per connection (SQLAlchemy caches 100 per connection). In transaction mode that works only because PgBouncer tracks them: `max_prepared_statements` above 0, 200 in the profile. At 0, 1652 of 3000 requests failed. `tests/test_pgbouncer.py` runs a statement in two transactions on two server connections to keep it so.
+- Nothing session-level survives transaction pooling (session advisory locks, `LISTEN`, `SET`). The category guard uses `pg_advisory_xact_lock`, which lives in one transaction.
+- When PostgreSQL itself runs out of connections the app answers 500, not 503.
 
 ## Repository
 
@@ -175,6 +194,7 @@ uv run alembic downgrade -1
 - `migrations/env.py` calls `import_all_models()`, which walks `src/ecommerce/modules/*/models.py` and calls `importlib.import_module`, so Alembic sees all tables without a manual list
 - `TimestampMixin` sets `eager_defaults`: server-set `created_at`/`updated_at` come back through `RETURNING`, so an entity stays readable after the Unit of Work has closed its session
 - Migrations run as a **separate CI/CD step**, not at app startup, otherwise several pods would try to migrate in parallel
+- `DATABASE__MIGRATION_URL` (optional) is the URL migrations connect to; unset, they use `DATABASE__URL`. Set it when the app goes through a transaction pooler, so DDL reaches PostgreSQL directly
 
 ## Category tree
 

@@ -80,6 +80,8 @@ Then open http://127.0.0.1:8000/docs (Swagger UI): the catalog is public, so `GE
 | `make up` | `docker compose up -d --wait`: starts PostgreSQL and Redis and waits until they are healthy |
 | `make obs-up` | `docker compose --profile observability up -d --wait`: starts the observability stack and waits until Prometheus and Grafana are healthy |
 | `make obs-down` | removes the five stack containers and their data; PostgreSQL and Redis keep running |
+| `make pgbouncer-up` | optional: starts PgBouncer next to PostgreSQL on port 6432; the app uses it through `DATABASE__URL`, see [Database](docs/architecture/database.md#behind-pgbouncer-optional) |
+| `make pgbouncer-down` | removes only PgBouncer |
 | `make down` | `docker compose --profile "*" down`: removes every container, the stack included; the PostgreSQL data volume stays |
 | `make migrate` | `alembic upgrade head`: applies all migrations |
 | `make revision m="..."` | `alembic revision --autogenerate`: new migration from model changes |

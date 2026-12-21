@@ -194,6 +194,8 @@ The one setting that widens the exposure is on the Linux side. On Linux the dev 
 
 The profile `host-metrics` ([Host metrics](observability.md#host-metrics)) adds two containers with wide access to the host. Neither publishes a port, so only containers on the compose network (Prometheus, Grafana) reach them, and the test in `tests/test_compose.py` fails if a port appears or a mount is not read-only. But node-exporter mounts `/` and runs in the host's process namespace, and cAdvisor mounts `/`, `/var/run`, `/sys` and `/var/lib/docker`, all as upstream documents. Read-only limits writes to files, not what a client does through a socket: `/var/run` holds `docker.sock` and the containerd socket, and cAdvisor (root in its container) connects to them, which is the same access as root on the host. Both can read every file on the host, secrets included. Start the profile only on a machine where that is acceptable, never on a shared host.
 
+The profile `pgbouncer` ([Database](database.md#behind-pgbouncer-optional)) is a connection pooler for local use. It is published on `127.0.0.1` only, authenticates clients with SCRAM and carries the dev database login (`app`/`app`, as PostgreSQL itself) in its environment. The image is built by a community maintainer, not by the PgBouncer project, so it is a third-party binary in front of the database: pinned by tag, not by digest, and not scanned here. It has no TLS and no per-user setup, so it is not a production configuration.
+
 ## Input Validation
 
 - Pydantic schemas on input are mandatory

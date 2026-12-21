@@ -46,8 +46,8 @@ AsyncpgDsn = Annotated[
 
 class DatabaseSettings(BaseModel):
     url: AsyncpgDsn
-    # Migrations connect here when set: a transaction pooler in front of `url` is not
-    # meant for DDL, so point this at PostgreSQL itself. Unset means migrations use `url`.
+    # Migrations connect here when set, so they can bypass a pooler in front of `url`.
+    # Unset, they use `url`.
     migration_url: Annotated[AsyncpgDsn | None, BeforeValidator(_empty_is_none)] = None
     # Per process, and the defaults are SQLAlchemy's own. The sum over every API, worker
     # and scheduler process must stay below the server's max_connections, or below
