@@ -55,6 +55,10 @@ New module checklist: folder, repository in `AppUnitOfWork`, routers in `create_
 - Comments only for the non-obvious why. English everywhere.
 - Architecture changes get an ADR in [docs/adr/](docs/adr/README.md); docs under `docs/architecture/` carry a status line and must match the code.
 
+## Agent config
+
+`.agents/` is the shared config for coding agents, applied with [agents-setup](https://github.com/darimanner/agents-setup). Edit the sources there and run `npx agents-setup sync`; never edit or commit the generated files.
+
 ## Workflow
 
 Branch from `main`, small commits in the Conventional Commits style, `make check` and `make test` green, pull request with squash merge. `main` is protected and requires CI.

@@ -168,6 +168,17 @@ make audit   # known vulnerabilities in the locked runtime dependencies
 
 CI runs all three on every pull request. The tests build the schema with the migrations and fail if a model change has no migration.
 
+## Coding agents
+
+The repo is ready for AI coding agents: [agents-setup](https://github.com/darimanner/agents-setup) turns one shared config ([`AGENTS.md`](AGENTS.md) and [`.agents/`](.agents)) into the native setup of Claude Code, Codex, OpenCode, GitHub Copilot and others.
+
+```bash
+npx agents-setup install --agent claude-code   # or codex, opencode, copilot; needs Node.js 24
+npx agents-setup approve                       # review what can run on your machine
+```
+
+You get the project's conventions, a rule for migrations, the [Context7](https://context7.com) docs server, a hook that formats edited Python files with ruff, and a block on reading `.env` files and keys (partial in some agents, `install` says which). The generated files stay out of git.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md); report vulnerabilities as described in [SECURITY.md](SECURITY.md). The project was generated from [fastapi-service-template](https://github.com/darimanner/fastapi-service-template), and `uvx copier update` pulls template changes.
