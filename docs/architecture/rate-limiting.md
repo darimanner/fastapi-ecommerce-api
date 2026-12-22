@@ -2,7 +2,7 @@
 
 > Status: implemented
 >
-> Exists today: a global per-IP limit on `/api/` and stricter limits on login and registration, all in `core/rate_limit.py`. Not built: limits per user or per email, a per-route limit on anything else, and Redis Cluster support.
+> Exists today: a global per-IP limit on `/api/` and stricter limits on login, registration and demo accounts, all in `core/rate_limit.py`. Not built: limits per user or per email, a per-route limit on anything else, and Redis Cluster support.
 
 The choice of a custom limiter over a library is in [ADR-0009](../adr/0009-custom-sliding-window-rate-limiter.md).
 
@@ -11,7 +11,7 @@ The choice of a custom limiter over a library is in [ADR-0009](../adr/0009-custo
 Two parts in one module, both counting through the same function, `hit(redis, key_prefix, rate, now)`:
 
 - `RateLimitMiddleware` (ASGI, registered in `create_app()`) applies the `default` limit to every request whose path starts with `/api/`. `/health/*`, `/docs` and `/openapi.json` are not limited.
-- `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. They apply a stricter limit on top of the global one.
+- `RateLimit("login")` and `RateLimit("registration")` are route dependencies on `POST /api/v1/auth/login` and `POST /api/v1/auth/register`. They apply a stricter limit on top of the global one. `RateLimit("demo_accounts")` does the same for `POST /api/v1/demo/accounts`, which exists only on the [live demo](deployment.md#live-demo).
 
 The middleware is added before `request_context`, so it sits inside it and a 429 is logged with a request id. `MetricsMiddleware` is outermost, so a 429 is also counted in `http_requests_total`.
 
@@ -39,7 +39,7 @@ Read, check and increment run as one Lua script (`register_script`), so concurre
 rate_limit:{scope}:{client_ip}:{window_index}      window_index = int(now // window)
 ```
 
-`scope` is `default`, `login` or `registration`. The script reads the current and the previous index. The current key gets `EXPIRE 2 * window` on every increment, so an idle client's keys disappear after two windows. The keys have no hash tag, so the script touches two keys that may live in different slots: this targets a single Redis node, not Redis Cluster.
+`scope` is `default`, `login`, `registration` or `demo_accounts`. The script reads the current and the previous index. The current key gets `EXPIRE 2 * window` on every increment, so an idle client's keys disappear after two windows. The keys have no hash tag, so the script touches two keys that may live in different slots: this targets a single Redis node, not Redis Cluster.
 
 ### Client IP
 
@@ -56,7 +56,7 @@ A response to a limited request carries these headers, except when Redis is down
 | `X-RateLimit-Reset` | epoch second at which the current window ends |
 | `Retry-After` | on 429 only: whole seconds to wait |
 
-When a route limit ran (login, registration), its numbers are in the headers instead of the global ones.
+When a route limit ran (login, registration, demo accounts), its numbers are in the headers instead of the global ones.
 
 `X-RateLimit-Reset` is the end of the current fixed window, which is when the counter's key rolls over. It is not the moment the budget is restored: with the sliding count, a client can regain capacity before `Reset`, or still be limited after it while the previous window weighs in.
 
@@ -77,7 +77,7 @@ Problem+json like every other error, built from `RateLimitedError` (`core/except
 }
 ```
 
-A rejection is logged as the warning `rate_limit.exceeded` with `scope` set to `default`, `login` or `registration`.
+A rejection is logged as the warning `rate_limit.exceeded` with `scope` set to `default`, `login`, `registration` or `demo_accounts`.
 
 ## Configuration
 
@@ -89,6 +89,7 @@ A rejection is logged as the warning `rate_limit.exceeded` with `scope` set to `
 | `default` | `RATE_LIMIT__DEFAULT` | `100/minute` |
 | `login` | `RATE_LIMIT__LOGIN` | `5/minute` |
 | `registration` | `RATE_LIMIT__REGISTRATION` | `3/hour` |
+| `demo_accounts` | `RATE_LIMIT__DEMO_ACCOUNTS` | `10/hour` |
 
 For example `RATE_LIMIT__LOGIN=10/minute`. With `RATE_LIMIT__ENABLED=false` neither the middleware nor the dependencies touch Redis and no headers are added.
 
@@ -97,7 +98,7 @@ For example `RATE_LIMIT__LOGIN=10/minute`. With `RATE_LIMIT__ENABLED=false` neit
 The two parts behave differently, on purpose:
 
 - **The global limit fails open.** The middleware catches `RedisError`, logs the warning `rate_limit.unavailable` (with `error`), and passes the request through with no `X-RateLimit-*` headers. A Redis outage should not take the whole API down.
-- **Login and registration fail closed.** The dependency does not catch the error; the global `RedisError` handler returns 503. If an outage lifted the limit, it would also open the door to brute-forcing logins and to the argon2 cost of unlimited attempts (see [Security](security.md)).
+- **Login, registration and demo accounts fail closed.** The dependency does not catch the error; the global `RedisError` handler returns 503. If an outage lifted the limit, it would also open the door to brute-forcing logins and to the argon2 cost of unlimited attempts (see [Security](security.md)).
 
 The Redis client has a 1 second socket and connect timeout. While failing open, a hung (not refused) Redis adds up to that second to every `/api/` request.
 

@@ -105,6 +105,7 @@ class RateLimitSettings(BaseModel):
     default: RateSetting = Rate(100, 60)
     login: RateSetting = Rate(5, 60)
     registration: RateSetting = Rate(3, 3600)
+    demo_accounts: RateSetting = Rate(10, 3600)
 
 
 class HttpSettings(BaseModel):
@@ -113,6 +114,12 @@ class HttpSettings(BaseModel):
     # Accepted Host header values (port ignored); "*" accepts any. As an env var it is
     # JSON: HTTP__ALLOWED_HOSTS='["api.example.com", "localhost"]'.
     allowed_hosts: list[str] = ["*"]
+
+
+class DemoSettings(BaseModel):
+    # Public demo only: anyone can get an admin account, and ALL data is wiped hourly.
+    enabled: bool = False
+    reset_minute: int = Field(10, ge=0, le=59)
 
 
 class Settings(BaseSettings):
@@ -127,6 +134,7 @@ class Settings(BaseSettings):
     orders: OrderSettings = OrderSettings()
     rate_limit: RateLimitSettings = RateLimitSettings()
     http: HttpSettings = HttpSettings()
+    demo: DemoSettings = DemoSettings()
     # Validating an empty default reports DATABASE__URL instead of DATABASE.
     database: DatabaseSettings = Field(default_factory=dict, validate_default=True)
     redis: RedisSettings = Field(default_factory=dict, validate_default=True)

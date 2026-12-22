@@ -1,0 +1,35 @@
+# Render Blueprint for the public demo, see docs/architecture/deployment.md#live-demo.
+# PostgreSQL is external (Neon Free): Render's free one is deleted after 30 days.
+services:
+  - type: web
+    name: fastapi-ecommerce-api
+    runtime: docker
+    plan: free
+    region: frankfurt
+    dockerCommand: python -m ecommerce.demo
+    healthCheckPath: /health/live
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DEMO__ENABLED
+        value: "true"
+      - key: DATABASE__URL
+        sync: false
+      - key: REDIS__URL
+        fromService:
+          type: keyvalue
+          name: fastapi-ecommerce-api-redis
+          property: connectionString
+      - key: AUTH__SECRET_KEY
+        generateValue: true
+      # Private networks and Cloudflare (https://www.cloudflare.com/ips/), so the rate
+      # limiter sees the visitor. Not "*": a client could then forge its own address.
+      - key: FORWARDED_ALLOW_IPS
+        value: "10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1,173.245.48.0/20,103.21.244.0/22,103.22.200.0/22,103.31.4.0/22,141.101.64.0/18,108.162.192.0/18,190.93.240.0/20,188.114.96.0/20,197.234.240.0/22,198.41.128.0/17,162.158.0.0/15,104.16.0.0/13,104.24.0.0/14,172.64.0.0/13,131.0.72.0/22,2400:cb00::/32,2606:4700::/32,2803:f800::/32,2405:b500::/32,2405:8100::/32,2a06:98c0::/29,2c0f:f248::/32"
+
+  - type: keyvalue
+    name: fastapi-ecommerce-api-redis
+    plan: free
+    region: frankfurt
+    # Refresh tokens live here, so nothing may be evicted.
+    maxmemoryPolicy: noeviction
+    ipAllowList: []

@@ -39,6 +39,7 @@ Not every decision is an ADR. There is no need for an ADR for "chose PyJWT over 
 - [0011 - Observability stack under a compose profile](0011-observability-stack-under-a-compose-profile.md)
 - [0012 - Host metrics under their own compose profile](0012-host-metrics-profile.md)
 - [0013 - PgBouncer as an optional compose profile](0013-pgbouncer-optional-profile.md)
+- [0014 - A public demo that hands out admin accounts and resets itself](0014-self-resetting-public-demo.md)
 
 ## Candidates
 
