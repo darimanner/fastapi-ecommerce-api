@@ -37,14 +37,14 @@
 
 ## The hard parts
 
-| Problem | What happens here | Decision |
+| Problem | What happens here | ADR |
 | --- | --- | --- |
-| Two buyers, one last unit | A conditional `UPDATE` inside the checkout transaction: the unit is sold once, and a failed checkout reserves nothing | [ADR-0007](docs/adr/0007-stock-reservation-conditional-update.md) |
-| Payment, cancel and expiry race for one order | Every status change is a compare-and-set, so exactly one wins and the stock returns once | [ADR-0008](docs/adr/0008-reservation-expiry-periodic-sweep.md) |
-| Totals and deep pages get slow | Keyset pagination without `count(*)`; the listing's total comes from a versioned Redis cache | [ADR-0003](docs/adr/0003-pagination-without-count.md) |
-| Stolen refresh tokens | Access tokens live 15 minutes, and a refresh token works once: it is consumed atomically | [ADR-0006](docs/adr/0006-stateless-access-rotating-refresh.md) |
-| Concurrent moves in the category tree | Cycle and depth checks under a lock, so two valid moves cannot make a loop together | [ADR-0004](docs/adr/0004-category-tree-adjacency-list.md) |
-| Bursts and brute force | A sliding window limiter in Redis; when Redis is down, reads keep working and logins are refused | [ADR-0009](docs/adr/0009-custom-sliding-window-rate-limiter.md) |
+| Two buyers, one last unit | A conditional `UPDATE` inside the checkout transaction: the unit is sold once, and a failed checkout reserves nothing | [0007](docs/adr/0007-stock-reservation-conditional-update.md) |
+| Payment, cancel and expiry race for one order | Every status change is a compare-and-set, so exactly one wins and the stock returns once | [0008](docs/adr/0008-reservation-expiry-periodic-sweep.md) |
+| Totals and deep pages get slow | Keyset pagination without `count(*)`; the listing's total comes from a versioned Redis cache | [0003](docs/adr/0003-pagination-without-count.md) |
+| Stolen refresh tokens | Access tokens live 15 minutes, and a refresh token works once: it is consumed atomically | [0006](docs/adr/0006-stateless-access-rotating-refresh.md) |
+| Concurrent moves in the category tree | Cycle and depth checks under a lock, so two valid moves cannot make a loop together | [0004](docs/adr/0004-category-tree-adjacency-list.md) |
+| Bursts and brute force | A sliding window limiter in Redis; when Redis is down, reads keep working and logins are refused | [0009](docs/adr/0009-custom-sliding-window-rate-limiter.md) |
 
 The order races are covered by [tests](tests/modules/test_orders_concurrency.py) that run real transactions on separate PostgreSQL connections, not mocks.
 
@@ -106,7 +106,7 @@ The [architecture docs](docs/architecture.md) explain each part, and the [decisi
 You need Python 3.14, [uv](https://docs.astral.sh/uv/), Docker and make.
 
 ```bash
-make install                        # dependencies and git hooks; run it inside a git repository
+make install                        # dependencies and git hooks
 cp .env.example .env
 make up                             # PostgreSQL and Redis
 make migrate
