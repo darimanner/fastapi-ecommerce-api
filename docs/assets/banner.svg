@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" role="img" aria-label="fastapi-ecommerce-api: catalog, cart and a checkout that never oversells">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0b1f1c"/>
+      <stop offset="1" stop-color="#0d1117"/>
+    </linearGradient>
+    <marker id="to" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 8 4 0 8z" fill="#4b7f78"/>
+    </marker>
+  </defs>
+  <rect width="1200" height="360" rx="16" fill="url(#bg)"/>
+  <g font-family="ui-sans-serif, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="64" y="104" font-size="50" font-weight="700" fill="#f0f6fc">fastapi-ecommerce-api</text>
+    <text x="64" y="148" font-size="23" fill="#9fb3b0">Catalog, cart and a checkout that never oversells.</text>
+  </g>
+  <g fill="none" stroke="#4b7f78" stroke-width="2" marker-end="url(#to)">
+    <path d="M200 226h50"/>
+    <path d="M362 226h50"/>
+    <path d="M536 226h50"/>
+    <path d="M310 248v32"/>
+    <path d="M132 248v48q0 12 12 12h106"/>
+  </g>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" text-anchor="middle">
+    <g fill="#10302b" stroke="#009688" stroke-width="2">
+      <rect x="64" y="204" width="136" height="44" rx="10"/>
+      <rect x="258" y="204" width="104" height="44" rx="10"/>
+      <rect x="420" y="204" width="116" height="44" rx="10"/>
+      <rect x="594" y="204" width="136" height="44" rx="10"/>
+    </g>
+    <rect x="258" y="288" width="136" height="40" rx="10" fill="#2b1a1d" stroke="#b5535c" stroke-width="2"/>
+    <g fill="#d5f5ef">
+      <text x="132" y="232">pending</text>
+      <text x="310" y="232">paid</text>
+      <text x="478" y="232">shipped</text>
+      <text x="662" y="232">delivered</text>
+    </g>
+    <text x="326" y="314" fill="#f3c6ca">cancelled</text>
+  </g>
+  <rect x="784" y="62" width="352" height="238" rx="12" fill="#0a1514" stroke="#1f3b37" stroke-width="2"/>
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="17" fill="#c9d1d9">
+    <text x="810" y="102" fill="#6e8e89">-- two buyers, one last unit</text>
+    <text x="810" y="142"><tspan fill="#4dd0c0">UPDATE</tspan> product_variants</text>
+    <text x="810" y="172"><tspan fill="#4dd0c0">SET</tspan> stock = stock - :q</text>
+    <text x="810" y="202"><tspan fill="#4dd0c0">WHERE</tspan> id = :id</text>
+    <text x="810" y="232">  <tspan dx="20" fill="#4dd0c0">AND</tspan> stock &gt;= :q</text>
+    <text x="810" y="262"><tspan fill="#4dd0c0">RETURNING</tspan> id</text>
+  </g>
+</svg>
