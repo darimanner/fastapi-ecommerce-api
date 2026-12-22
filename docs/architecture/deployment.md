@@ -119,7 +119,7 @@ The fix is the same: set the variable to a free port and run `make obs-up` again
 
 ## Live demo
 
-[`render.yaml`](../../render.yaml) describes a free public demo: the API on a Render web service, Redis on Render Key Value, PostgreSQL on Neon (Render's own free PostgreSQL is deleted after 30 days). Why it works this way is in [ADR-0014](../adr/0014-self-resetting-public-demo.md); what it exposes is in [Security](security.md#public-demo).
+[`render.yaml`](../../render.yaml) describes the free public demo at https://fastapi-ecommerce-api-nq6o.onrender.com/docs: the API on a Render web service, Redis on Render Key Value, PostgreSQL on Neon (Render's own free PostgreSQL is deleted after 30 days). Why it works this way is in [ADR-0014](../adr/0014-self-resetting-public-demo.md); what it exposes is in [Security](security.md#public-demo).
 
 | Setting | Env | Default |
 |---------|-----|---------|
