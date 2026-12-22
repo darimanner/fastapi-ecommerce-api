@@ -109,7 +109,7 @@ def _headers(result: RateLimitResult) -> dict[str, str]:
 class RateLimit:
     """Route dependency with its own stricter limit, on top of the global one."""
 
-    def __init__(self, scope: Literal["login", "registration"]) -> None:
+    def __init__(self, scope: Literal["login", "registration", "demo_accounts"]) -> None:
         self.scope = scope
 
     async def __call__(self, request: Request, redis: RedisClient) -> None:

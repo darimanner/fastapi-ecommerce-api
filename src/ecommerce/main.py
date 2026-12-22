@@ -1,5 +1,5 @@
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from fastapi import FastAPI
 from starlette.middleware.body_limit import RequestBodyLimitMiddleware
@@ -21,6 +21,8 @@ from ecommerce.core.observability.telemetry import start_telemetry
 from ecommerce.core.rate_limit import RateLimitMiddleware
 from ecommerce.core.redis import redis_client
 from ecommerce.core.security.headers import SecurityHeadersMiddleware
+from ecommerce.demo import router as demo
+from ecommerce.demo.reset import hourly_reset
 from ecommerce.modules.auth import router as auth
 from ecommerce.modules.brands import router as brands
 from ecommerce.modules.cart import router as cart
@@ -33,8 +35,12 @@ from ecommerce.modules.products import router as products
 async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
     # Started here, not in create_app: the global providers are one per process.
     telemetry = start_telemetry(settings.app.name)
+    demo_reset = (
+        hourly_reset(engine, redis_client) if settings.demo.enabled else nullcontext()
+    )
     try:
-        yield
+        async with demo_reset:
+            yield
         await engine.dispose()
         await redis_client.aclose()
     finally:
@@ -80,7 +86,11 @@ def create_app() -> FastAPI:
     app.add_middleware(SecurityHeadersMiddleware)
     register_exception_handlers(app)
     app.include_router(health.router)
-    app.include_router(metrics_router)
+    if settings.demo.enabled:
+        # The demo host has no proxy to block /metrics, so it is not served there.
+        app.include_router(demo.router, prefix="/api/v1")
+    else:
+        app.include_router(metrics_router)
     routers = (
         auth.router,
         auth.users_router,
