@@ -21,7 +21,7 @@ v1 is complete:
 
 ## Live demo
 
-The API can run as a public demo on free hosting ([`render.yaml`](render.yaml)), with Swagger UI at `/docs` as its interface:
+**[Open the demo](https://fastapi-ecommerce-api-nq6o.onrender.com/docs)** (Swagger UI). It runs on free hosting ([`render.yaml`](render.yaml)):
 
 - `POST /api/v1/demo/accounts` with `{"role": "admin"}` or `{"role": "customer"}` returns a throwaway account with a random password. Log in at `POST /api/v1/auth/login` and authorize with the access token.
 - All data is wiped and the catalog is seeded again at minute 10 of every hour, so break whatever you like. Other visitors can see what you enter: do not use real personal data.
