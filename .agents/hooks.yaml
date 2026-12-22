@@ -1,0 +1,5 @@
+hooks:
+  format-python:
+    event: after-edit
+    match: "**/*.py"
+    command: uv run ruff format {file}

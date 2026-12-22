@@ -1,0 +1,19 @@
+# Files agents may not read. agents-setup installs these rules into each agent's own
+# settings; `agents-setup status` shows how firmly each agent keeps them.
+#
+# Built in, active even without this file, at any depth of the repo:
+#   .env  .env.*  *.env
+#   *.pem  *.key  *.p12  *.pfx  *.keystore  *.jks  id_rsa*  id_ecdsa*  id_ed25519*
+#   .npmrc  .pypirc  .netrc  credentials.json  service-account*.json  *.tfvars
+# Open by default: .env.example  .env.sample  .env.template
+#
+# Globs are relative to this layer's folder; "**/" matches any depth. To open a file for
+# yourself only, list it under read.allow in .agents/permissions.local.yaml, which never
+# goes to git, then run agents-setup sync. Rules here apply to the whole team.
+#
+# read:
+#   deny:
+#     - "**/secrets/**"
+#   allow:
+#     - "**/.env.test"
+# defaults: false   # turns the built-in list off
