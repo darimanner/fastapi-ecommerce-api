@@ -1,10 +1,10 @@
 # Deployment
 
-> Status: local and CI implemented; remote environments and releases are design only
+> Status: local, CI and the live demo's blueprint implemented; other remote environments and releases are design only
 >
 > Exists today: a multi-stage uv `Dockerfile` (non-root user, no migrations on startup), `compose.yaml` with PostgreSQL and Redis and, under the profile `observability`, a local observability stack, `make up`, `make down`, `make obs-up`, `make obs-down`, `make migrate`, `make run`, `make worker`, `make scheduler` (the production process layout is documented, not yet a manifest), and GitHub Actions CI in `.github/workflows/ci.yml` (`uv sync --locked`, `make audit`, `make check`, `make test`, a validation of the compose profile, docker build).
 >
-> Design only, not built (each is marked in its section): the `dev`, `staging` and `production` environments and the `SERVICE__STAGE` setting, Kubernetes manifests and the migration Job, blue-green and rolling updates, a CI job that pushes the image, the `gitleaks` and `commitizen` pre-commit hooks, tag-push releases with a CHANGELOG, a production manifest for the observability stack, and read replicas.
+> Design only, not built (each is marked in its section): the `staging` and `production` environments and the `SERVICE__STAGE` setting, Kubernetes manifests and the migration Job, blue-green and rolling updates, a CI job that pushes the image, the `gitleaks` and `commitizen` pre-commit hooks, tag-push releases with a CHANGELOG, a production manifest for the observability stack, and read replicas.
 
 ## Dockerfile
 
@@ -111,15 +111,33 @@ The fix is the same: set the variable to a free port and run `make obs-up` again
 | stage | how it is deployed |
 |-------|--------------------|
 | `local` | `make up` + `make run` |
-| `dev` | container on a server, secrets from CI |
+| `demo` | `render.yaml`: one container on Render, see [Live demo](#live-demo) |
 | `staging` | k8s, secrets from vault, production-like environment |
 | `production` | k8s, blue-green / rolling update |
 
-*Design only, not built.* Only `local` exists today; the `dev` row becomes real with the live demo. The `SERVICE__STAGE` setting that was meant to tell the environments apart is not in the code. Debug logging is switched by `LOGGER__DEBUG`.
+*Design only, not built.* That applies to `staging` and `production`. The `SERVICE__STAGE` setting that was meant to tell the environments apart is not in the code. Debug logging is switched by `LOGGER__DEBUG`.
+
+## Live demo
+
+[`render.yaml`](../../render.yaml) describes a free public demo: the API on a Render web service, Redis on Render Key Value, PostgreSQL on Neon (Render's own free PostgreSQL is deleted after 30 days). Why it works this way is in [ADR-0014](../adr/0014-self-resetting-public-demo.md); what it exposes is in [Security](security.md#public-demo).
+
+| Setting | Env | Default |
+|---------|-----|---------|
+| `enabled` | `DEMO__ENABLED` | `false` |
+| `reset_minute` | `DEMO__RESET_MINUTE` | `10` (minute of every hour) |
+
+To set it up:
+
+1. Create a Neon project in Frankfurt with PostgreSQL 18 and copy the **direct** (not pooled) connection string. Rewrite it for asyncpg: `postgresql://USER:PASSWORD@HOST/DB?sslmode=require&...` becomes `postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require`, with no other query parameters.
+2. In Render, create a Blueprint from the repository and paste that URL as `DATABASE__URL`. The other variables come from the file.
+3. Open `/docs` on the service's URL and create an account with `POST /api/v1/demo/accounts`.
+4. Check the client address: `X-RateLimit-Remaining` must not be shared between two different networks, and sending a made-up `X-Forwarded-For` must not reset it. `FORWARDED_ALLOW_IPS` in the file trusts private networks and Cloudflare's published ranges, which is an assumption about Render's proxies, not something its documentation states.
+
+The container runs `python -m ecommerce.demo`, which migrates and then starts uvicorn. This is the one exception to the rule below: the free plan has no pre-deploy step and only one instance. The free plan has no background workers either, so the expiry sweep does not run and an unpaid order keeps its stock until the next reset.
 
 ## Migrations in CI/CD
 
-Migrations are **not run at app startup**. They are a separate pipeline step:
+Migrations are **not run at app startup** (except on the [live demo](#live-demo)). They are a separate pipeline step:
 
 ```bash
 alembic upgrade head    # before deploying the new version

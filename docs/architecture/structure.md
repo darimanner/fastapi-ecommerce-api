@@ -2,7 +2,7 @@
 
 > Status: partially implemented
 
-Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`, `metrics.py`, `telemetry.py`), `core/crud.py`, `core/slug.py`, `core/http_cache.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, `seed.py`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). Not built: `core/db/mixins/soft_delete.py` and `audit.py`, `core/events/`, `core/cache/` and `interfaces/cache.py`, `core/deps/` and the per-module `events.py`. They stay in the tree below as the target layout and are marked there.
+Implemented today under `src/ecommerce/`: `config/settings.py`, `main.py`, `api/health.py`, `core/db/` (`model.py`, `sessions.py`, `mixins/timestamp.py`, `mixins/uuid_pk.py`), `core/exceptions/` (`base.py`, `handlers.py`, `db.py`), `core/pagination/`, `core/observability/` (`logging.py`, `middleware.py`, `metrics.py`, `telemetry.py`), `core/crud.py`, `core/slug.py`, `core/http_cache.py`, `core/redis.py`, `core/counts.py`, `core/tasks.py`, `core/security/` (`tokens.py`, `passwords.py`), `interfaces/` (`repository.py`, `unit_of_work.py`), `infrastructure/` (`repository.py`, `unit_of_work.py`), `uow.py`, `cache.py`, `cli.py`, `seed.py`, `demo/`, and the `auth`, `brands`, `categories`, `products`, `cart` and `orders` modules (checkout, the customer read and cancel routes, the admin list, read and status change routes, and `tasks.py` with the expiry sweep). Not built: `core/db/mixins/soft_delete.py` and `audit.py`, `core/events/`, `core/cache/` and `interfaces/cache.py`, `core/deps/` and the per-module `events.py`. They stay in the tree below as the target layout and are marked there.
 
 The approach is a **modular monolith**: each domain lives in its own folder and is self-contained. This improves cohesion, makes it easier to extract a module into a separate service later, and keeps feature work local.
 
@@ -16,7 +16,11 @@ src/ecommerce/
 ├── uow.py                    # AppUnitOfWork: composition root of module repositories
 ├── cache.py                  # CatalogCounts: count cache shared by catalog modules
 ├── cli.py                    # Typer app: python -m ecommerce.cli create-admin, seed
-├── seed.py                   # demo catalog behind `make seed`
+├── seed.py                   # demo catalog behind `make seed` and the demo reset
+├── demo/                     # public demo only, off unless DEMO__ENABLED (ADR-0014)
+│   ├── router.py             # POST /demo/accounts: throwaway admin or customer
+│   ├── reset.py              # hourly wipe and reseed, run by the app's lifespan
+│   └── __main__.py           # python -m ecommerce.demo: migrate, then serve
 │
 ├── core/                     # Framework code - reused as is
 │   ├── db/

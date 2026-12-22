@@ -19,6 +19,17 @@ v1 is complete:
 - Observability: JSON logs with a request id and trace ids and masked secrets, Prometheus metrics at `/metrics` (requests by route template, database pool, orders, stock reservation failures), and OpenTelemetry traces and logs over OTLP from the API and the worker when `TELEMETRY__ENDPOINT` is set; a local stack (collector, Tempo, Loki, Prometheus, Grafana) with one dashboard runs under the compose profile `observability`
 - Compression: responses of 1000 bytes and more are compressed with zstd, brotli or gzip, whichever the client accepts first in that order
 
+## Live demo
+
+The API can run as a public demo on free hosting ([`render.yaml`](render.yaml)), with Swagger UI at `/docs` as its interface:
+
+- `POST /api/v1/demo/accounts` with `{"role": "admin"}` or `{"role": "customer"}` returns a throwaway account with a random password. Log in at `POST /api/v1/auth/login` and authorize with the access token.
+- All data is wiped and the catalog is seeded again at minute 10 of every hour, so break whatever you like. Other visitors can see what you enter: do not use real personal data.
+- The service sleeps when idle, and the first request after that takes about a minute.
+- The background worker does not run there, so unpaid orders are not cancelled after 15 minutes.
+
+Setup: [Deployment](docs/architecture/deployment.md#live-demo).
+
 ## Stack
 
 | Area | Tools |
@@ -147,7 +158,7 @@ docker run -p 8000:8000 -e DATABASE__URL=... -e REDIS__URL=... -e AUTH__SECRET_K
 
 Settings are loaded in full, also by `alembic upgrade head`, and `.dockerignore` excludes `.env`, so all three variables must be passed.
 
-The image runs as a non-root user and does not migrate on startup: run migrations as a separate deploy step.
+The image runs as a non-root user and does not migrate on startup (only the demo entry point does): run migrations as a separate deploy step.
 
 Create the first admin in a container:
 

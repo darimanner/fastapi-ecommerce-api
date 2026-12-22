@@ -171,6 +171,18 @@ Never log secrets: the `mask_secrets` structlog processor replaces the value of 
 
 See [Rate Limiting](rate-limiting.md). A global limit per client IP on `/api/` (100/minute by default), with stricter limits on login (5/minute) and registration (3/hour). Redis down: the global limit fails open, login and registration fail closed with 503.
 
+## Public Demo
+
+> Status: implemented
+
+With `DEMO__ENABLED=true` anyone can call `POST /api/v1/demo/accounts` and get an **admin** account, and the app wipes every table each hour ([ADR-0014](../adr/0014-self-resetting-public-demo.md)). Never set it on a deployment with real data. It is off by default, and then neither the endpoint nor the reset exists.
+
+- There is no shared password: each account gets a random one, shown once and stored only as an Argon2id hash. The reset deletes the account.
+- An access token stays valid after the reset until it expires (15 minutes), because it is not checked against the database. An admin token can therefore still write to the fresh catalog in that time. Refresh tokens stop working at once: their user is gone.
+- The endpoint has its own limit (10/hour per IP) and, like registration, fails closed when Redis is down.
+- `/metrics` is not served in demo mode: the host has no proxy in front that could block it.
+- Visitors see each other's data (an admin can list all orders), so the README asks them not to enter real personal data.
+
 ## Operational Endpoints
 
 > Status: implemented
