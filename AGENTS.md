@@ -18,6 +18,7 @@ make run       # dev server on http://127.0.0.1:8000
 make worker    # Taskiq worker (runs the expiry sweep); needs Redis
 make scheduler # Taskiq scheduler, run exactly one; fires the sweep every minute
 make seed      # demo catalog (brands, categories, products), no users; once, on an empty database
+make admin email=you@example.com  # create an admin user
 make test      # pytest on testcontainers PostgreSQL and Redis, fails below 85% coverage (Docker required)
 make check     # pre-commit: ruff, mypy --strict, uv lock check
 make audit     # pip-audit over the locked runtime dependencies (CI runs it too)
@@ -51,7 +52,7 @@ New module checklist: folder, repository in `AppUnitOfWork`, routers in `create_
 - Primary keys are UUIDv7 via `UUIDPrimaryKeyMixin`.
 - Lists never use `count(*)`: fetch `limit + 1` and return `has_next`; keyset pagination for large tables.
 - Convert result sets with one module-level `TypeAdapter(list[Schema])` call, never `model_validate` in a loop; bulk writes with one `insert()`.
-- Models are imported in `migrations/env.py` so autogenerate sees them; tests fail if a model change has no migration.
+- `migrations/env.py` calls `import_all_models()`, which imports every `modules/<name>/models.py`, so autogenerate sees a new module without an edit there; tests fail if a model change has no migration.
 - Comments only for the non-obvious why. English everywhere.
 - Architecture changes get an ADR in [docs/adr/](docs/adr/README.md); docs under `docs/architecture/` carry a status line and must match the code.
 
