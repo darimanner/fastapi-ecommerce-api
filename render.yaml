@@ -13,6 +13,9 @@ services:
     envVars:
       - key: DEMO__ENABLED
         value: "true"
+      # The minute of every hour, not an interval.
+      - key: DEMO__RESET_MINUTE
+        value: "10"
       - key: DATABASE__URL
         sync: false
       - key: REDIS__URL
