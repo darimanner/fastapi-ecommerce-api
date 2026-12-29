@@ -129,7 +129,7 @@ The fix is the same: set the variable to a free port and run `make obs-up` again
 To set it up:
 
 1. Create a Neon project in Frankfurt with PostgreSQL 18 and copy the **direct** (not pooled) connection string. Rewrite it for asyncpg: `postgresql://USER:PASSWORD@HOST/DB?sslmode=require&...` becomes `postgresql+asyncpg://USER:PASSWORD@HOST/DB?ssl=require`, with no other query parameters.
-2. In Render, create a Blueprint from the repository and paste that URL as `DATABASE__URL`. The other variables come from the file.
+2. Give Render's GitHub App access to the repository (GitHub, Settings, Applications, Render, Repository access). Without it a public repository still deploys once, but later pushes to `main` trigger neither a deploy nor a Blueprint sync. Then create a Blueprint in Render from the repository and paste that URL as `DATABASE__URL`. The other variables come from the file.
 3. Open `/docs` on the service's URL and create an account with `POST /api/v1/demo/accounts`.
 4. Check the client address: `X-RateLimit-Remaining` must not be shared between two different networks, and sending a made-up `X-Forwarded-For` must not reset it. `FORWARDED_ALLOW_IPS` in the file trusts private networks and Cloudflare's published ranges, which is an assumption about Render's proxies, not something its documentation states.
 
