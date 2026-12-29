@@ -1,5 +1,6 @@
 # Render Blueprint for the public demo, see docs/architecture/deployment.md#live-demo.
 # PostgreSQL is external (Neon Free): Render's free one is deleted after 30 days.
+# Pushes to main reach Render only if its GitHub App has access to this repository.
 services:
   - type: web
     name: fastapi-ecommerce-api
