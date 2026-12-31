@@ -4,7 +4,7 @@
 # The pgbouncer profile adds a connection pooler in front of postgres: `make pgbouncer-up`.
 services:
   postgres:
-    image: postgres:18-alpine
+    image: postgres:19-alpine
     environment:
       POSTGRES_USER: app
       POSTGRES_PASSWORD: app
