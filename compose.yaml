@@ -108,7 +108,7 @@ services:
       retries: 10
 
   grafana:
-    image: grafana/grafana:13.4.0
+    image: grafana/grafana:13.4.1
     profiles: [observability]
     ports:
       - "127.0.0.1:${GRAFANA_PORT:-3000}:3000"
@@ -150,7 +150,7 @@ services:
       retries: 10
 
   cadvisor:
-    image: ghcr.io/google/cadvisor:v0.61.1
+    image: ghcr.io/google/cadvisor:v0.62.0
     profiles: [host-metrics]
     # The 1 s default housekeeping costs a core of CPU; a scrape comes every 15 s anyway.
     # Without a reachable containerd socket cAdvisor drops the Docker factory: no container names.
